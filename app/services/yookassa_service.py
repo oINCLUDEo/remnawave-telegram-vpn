@@ -1,10 +1,13 @@
 import asyncio
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 import structlog
 from yookassa import Configuration, Payment as YooKassaPayment
+from yookassa.client import ApiClient
 from yookassa.domain.common.confirmation_type import ConfirmationType
 from yookassa.domain.exceptions.not_found_error import NotFoundError as YooKassaNotFoundError
 from yookassa.domain.request.payment_request_builder import PaymentRequestBuilder
@@ -13,6 +16,21 @@ from app.config import settings
 
 
 logger = structlog.get_logger(__name__)
+
+# Свой пул: в общем asyncio резолвит DNS для панели и БД, и зависшая ЮKassa останавливала весь бот.
+_yookassa_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix='yookassa')
+
+# SDK вызывает requests без таймаута (его timeout — это пауза между повторами), поток висел по 15+ минут.
+_sdk_get_session = ApiClient.get_session
+
+
+def _get_session_with_timeout(self):
+    session = _sdk_get_session(self)
+    session.request = partial(session.request, timeout=(5, 10))
+    return session
+
+
+ApiClient.get_session = _get_session_with_timeout
 
 
 class YooKassaService:
@@ -135,7 +153,7 @@ class YooKassaService:
             loop = asyncio.get_running_loop()
             async with asyncio.timeout(30):
                 response = await loop.run_in_executor(
-                    None, lambda: YooKassaPayment.create(payment_request, idempotence_key)
+                    _yookassa_executor, lambda: YooKassaPayment.create(payment_request, idempotence_key)
                 )
 
             logger.info(
@@ -244,7 +262,7 @@ class YooKassaService:
             loop = asyncio.get_running_loop()
             async with asyncio.timeout(30):
                 response = await loop.run_in_executor(
-                    None, lambda: YooKassaPayment.create(payment_request, idempotence_key)
+                    _yookassa_executor, lambda: YooKassaPayment.create(payment_request, idempotence_key)
                 )
 
             logger.info(
@@ -292,7 +310,7 @@ class YooKassaService:
             loop = asyncio.get_running_loop()
             async with asyncio.timeout(30):
                 payment_info_yk = await loop.run_in_executor(
-                    None, lambda: YooKassaPayment.find_one(payment_id_in_yookassa)
+                    _yookassa_executor, lambda: YooKassaPayment.find_one(payment_id_in_yookassa)
                 )
 
             if payment_info_yk:
@@ -302,6 +320,17 @@ class YooKassaService:
                     status=payment_info_yk.status,
                     paid=payment_info_yk.paid,
                 )
+                # SDK отдаёт payment_method и вложенный card то объектом, то словарём.
+                # Прямое обращение по атрибуту роняло разбор ответа AttributeError, и
+                # оплаченный платёж навсегда оставался pending — автопроверка получала None.
+                def _attr(obj, name):
+                    if obj is None:
+                        return None
+                    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+                _pm = payment_info_yk.payment_method
+                _card = _attr(_pm, 'card')
+
                 return {
                     'id': payment_info_yk.id,
                     'status': payment_info_yk.status,
@@ -317,23 +346,17 @@ class YooKassaService:
                     'captured_at': payment_info_yk.captured_at.isoformat()
                     if payment_info_yk.captured_at and hasattr(payment_info_yk.captured_at, 'isoformat')
                     else None,
-                    'payment_method_type': payment_info_yk.payment_method.type
-                    if payment_info_yk.payment_method
-                    else None,
-                    'payment_method_id': payment_info_yk.payment_method.id if payment_info_yk.payment_method else None,
-                    'payment_method_saved': payment_info_yk.payment_method.saved
-                    if payment_info_yk.payment_method and hasattr(payment_info_yk.payment_method, 'saved')
-                    else False,
+                    'payment_method_type': _attr(_pm, 'type'),
+                    'payment_method_id': _attr(_pm, 'id'),
+                    'payment_method_saved': bool(_attr(_pm, 'saved')),
                     'payment_method_card': {
-                        'first6': payment_info_yk.payment_method.card.first6,
-                        'last4': payment_info_yk.payment_method.card.last4,
-                        'card_type': payment_info_yk.payment_method.card.card_type,
-                        'expiry_month': payment_info_yk.payment_method.card.expiry_month,
-                        'expiry_year': payment_info_yk.payment_method.card.expiry_year,
+                        'first6': _attr(_card, 'first6'),
+                        'last4': _attr(_card, 'last4'),
+                        'card_type': _attr(_card, 'card_type'),
+                        'expiry_month': _attr(_card, 'expiry_month'),
+                        'expiry_year': _attr(_card, 'expiry_year'),
                     }
-                    if payment_info_yk.payment_method
-                    and hasattr(payment_info_yk.payment_method, 'card')
-                    and payment_info_yk.payment_method.card
+                    if _card
                     else None,
                     'test_mode': payment_info_yk.test if hasattr(payment_info_yk, 'test') else None,
                 }
@@ -422,7 +445,7 @@ class YooKassaService:
             loop = asyncio.get_running_loop()
             async with asyncio.timeout(30):
                 response = await loop.run_in_executor(
-                    None, lambda: YooKassaPayment.create(payment_request, idempotence_key)
+                    _yookassa_executor, lambda: YooKassaPayment.create(payment_request, idempotence_key)
                 )
 
             logger.info(

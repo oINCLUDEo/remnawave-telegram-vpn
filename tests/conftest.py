@@ -171,6 +171,16 @@ if 'yookassa' not in sys.modules:
     sys.modules['yookassa.domain.exceptions'] = exceptions_module
     sys.modules['yookassa.domain.exceptions.not_found_error'] = not_found_module
 
+    # The service wraps ApiClient.get_session with a timeout when it is imported.
+    client_module = types.ModuleType('yookassa.client')
+
+    class _FakeApiClient:
+        def get_session(self):
+            """The stub opens no session."""
+
+    client_module.ApiClient = _FakeApiClient
+    sys.modules['yookassa.client'] = client_module
+
 
 @pytest.fixture
 def fixed_datetime() -> datetime:

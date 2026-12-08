@@ -787,8 +787,11 @@ async def handle_topup_amount_callback(
             await start_tribute_payment(callback, db_user)
             return
         # Стандартные методы через роутер
-        elif not await route_payment_by_method(callback.message, db_user, amount_kopeks, state, method):
-            await callback.answer('❌ Неизвестный способ оплаты', show_alert=True)
+        else:
+            # Отвечаем до похода к провайдеру: если он тормозит, callback протухает
+            await callback.answer()
+            if not await route_payment_by_method(callback.message, db_user, amount_kopeks, state, method):
+                await callback.message.answer('❌ Неизвестный способ оплаты')
             return
 
         await callback.answer()
