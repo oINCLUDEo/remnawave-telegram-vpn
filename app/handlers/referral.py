@@ -121,7 +121,8 @@ async def show_referral_info(callback: types.CallbackQuery, db_user: User, db: A
 
     summary = await get_user_referral_summary(db, db_user.id)
 
-    bot_username = (await callback.bot.get_me()).username
+    me = await callback.bot.get_me()
+    bot_username = me.username
     bot_referral_link = settings.get_bot_referral_link(db_user.referral_code, bot_username)
 
     # Short blocks with air between them: what you get, your progress, your link.
@@ -155,9 +156,96 @@ async def show_referral_info(callback: types.CallbackQuery, db_user: User, db: A
         get_referral_keyboard(
             db_user.language,
             share_url=build_referral_share_url(texts, bot_referral_link),
+            # The card needs inline mode, switched on in BotFather; until then the button shares the link.
+            inline_share=bool(me.supports_inline_queries),
         ),
     )
     await callback.answer()
+
+
+async def _free_trial_days(db: AsyncSession) -> int | None:
+    """The free trial a friend from Telegram would get, or None when there is none to promise."""
+    if settings.is_trial_disabled_for_user('telegram') or settings.is_trial_paid_activation_enabled():
+        return None
+    try:
+        from app.services.trial_activation_service import get_trial_params
+
+        return (await get_trial_params(db)).days or None
+    except Exception as error:
+        logger.debug('Не удалось узнать длину бесплатной подписки для приглашения', error=error)
+        return None
+
+
+def _invite_card(texts, link: str, days: int | None) -> types.InlineQueryResultArticle:
+    """The invite a friend gets as a card: why Ulya, the trial and the bonus as facts, a button into the bot."""
+    from app.utils.formatters import format_days_declension
+
+    period = format_days_declension(days, texts.language) if days else ''
+    bonus = settings.REFERRAL_FIRST_TOPUP_BONUS_KOPEKS
+    bonus_text = texts.format_price(bonus) if bonus > 0 else ''
+
+    facts = []
+    if days:
+        facts.append(texts.t('REFERRAL_CARD_TRIAL', '🎁 {days} бесплатно, карта не нужна').format(days=period))
+    if bonus_text:
+        # The bonus comes only with a first top-up from this amount (referral_service).
+        facts.append(
+            texts.t('REFERRAL_CARD_BONUS', '💰 За первое пополнение от {min} по моей ссылке добавят ещё {bonus}').format(
+                min=texts.format_price(settings.REFERRAL_MINIMUM_TOPUP_KOPEKS), bonus=bonus_text
+            )
+        )
+    text = texts.t('REFERRAL_CARD_TEXT', 'Пользуюсь Ulya VPN: у них есть отдельные серверы для мобильного интернета.')
+    if facts:
+        text += '\n\n' + '\n'.join(facts)
+
+    if days and bonus_text:
+        description = texts.t('REFERRAL_CARD_DESCRIPTION', '{days} бесплатно и {bonus} к первому пополнению')
+    elif days:
+        description = texts.t('REFERRAL_CARD_DESCRIPTION_TRIAL', '{days} бесплатно')
+    elif bonus_text:
+        description = texts.t('REFERRAL_CARD_DESCRIPTION_BONUS', '{bonus} к первому пополнению')
+    else:
+        description = ''
+
+    if days:
+        button = texts.t('REFERRAL_CARD_BUTTON', '🎁 Попробовать бесплатно')
+    else:
+        button = texts.t('REFERRAL_CARD_BUTTON_OPEN', 'Открыть Ulya VPN')
+    return types.InlineQueryResultArticle(
+        id='referral_invite',
+        title=texts.t('REFERRAL_CARD_TITLE', 'Приглашение в Ulya VPN'),
+        description=description.format(days=period, bonus=bonus_text),
+        input_message_content=types.InputTextMessageContent(
+            message_text=text,
+            parse_mode='HTML',
+            link_preview_options=types.LinkPreviewOptions(is_disabled=True),
+        ),
+        reply_markup=types.InlineKeyboardMarkup(inline_keyboard=[[types.InlineKeyboardButton(text=button, url=link)]]),
+    )
+
+
+async def answer_invite_inline_query(inline_query: types.InlineQuery):
+    """«Пригласить друга» in any chat: the card with the sender's own referral link.
+
+    Inline queries pass none of the bot's middlewares, so the user is read here.
+    """
+    from app.database.crud.user import get_user_by_telegram_id
+    from app.database.database import AsyncSessionLocal
+
+    if not settings.is_referral_program_enabled():
+        await inline_query.answer([], cache_time=60, is_personal=True)
+        return
+    async with AsyncSessionLocal() as db:
+        user = await get_user_by_telegram_id(db, inline_query.from_user.id)
+        days = await _free_trial_days(db) if user and user.referral_code else None
+    if not user or not user.referral_code:
+        await inline_query.answer([], cache_time=10, is_personal=True)
+        return
+
+    texts = get_texts(user.language)
+    bot_username = (await inline_query.bot.get_me()).username
+    link = settings.get_bot_referral_link(user.referral_code, bot_username)
+    await inline_query.answer([_invite_card(texts, link, days)], cache_time=60, is_personal=True)
 
 
 def _referral_details_text(texts, summary: dict) -> str:
@@ -931,6 +1019,7 @@ async def cancel_withdrawal_request(callback: types.CallbackQuery, db_user: User
 
 def register_handlers(dp: Dispatcher):
     dp.callback_query.register(show_referral_info, F.data == 'menu_referrals')
+    dp.inline_query.register(answer_invite_inline_query)
 
     dp.callback_query.register(create_invite_message, F.data == 'referral_create_invite')
 

@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 
 import structlog
 from aiogram import types
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, SwitchInlineQueryChosenChat
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import PERIOD_PRICES, settings
@@ -1431,17 +1431,29 @@ def get_autopay_notification_keyboard(subscription_id: int, language: str = DEFA
     )
 
 
-def get_referral_keyboard(language: str = DEFAULT_LANGUAGE, share_url: str | None = None) -> InlineKeyboardMarkup:
+def get_referral_keyboard(
+    language: str = DEFAULT_LANGUAGE, share_url: str | None = None, *, inline_share: bool = False
+) -> InlineKeyboardMarkup:
     """ "Пригласить друга": sharing first, the rest in one row.
 
+    With *inline_share* (the bot's inline mode is on in BotFather) the button
+    opens the chat picker and the friend gets the bot's invite card with a
+    button (handlers/referral.py, answer_invite_inline_query). Otherwise
     *share_url* is a ``t.me/share/url`` link with the user's referral link and
-    a ready text; Telegram opens the chat picker with it in one tap. Without
-    it the old "Создать приглашение" screen with text to copy is offered.
+    a ready text. Without either the old "Создать приглашение" screen is offered.
     """
     texts = get_texts(language)
+    share_label = texts.t('REFERRAL_BTN_SHARE', '📤 Пригласить друга')
 
-    if share_url:
-        first = InlineKeyboardButton(text=texts.t('REFERRAL_BTN_SHARE', '📤 Отправить другу'), url=share_url)
+    if inline_share:
+        first = InlineKeyboardButton(
+            text=share_label,
+            switch_inline_query_chosen_chat=SwitchInlineQueryChosenChat(
+                query='', allow_user_chats=True, allow_group_chats=True
+            ),
+        )
+    elif share_url:
+        first = InlineKeyboardButton(text=share_label, url=share_url)
     else:
         first = InlineKeyboardButton(
             text=texts.t('CREATE_INVITE_BUTTON', '📝 Создать приглашение'), callback_data='referral_create_invite'
