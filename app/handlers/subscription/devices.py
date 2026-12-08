@@ -385,6 +385,8 @@ async def confirm_change_devices(
                     'cart_mode': 'add_devices',
                     'devices_to_add': devices_difference,
                     'price_kopeks': price,
+                    # Without it the top-up handler skips the cart (payment/common.py).
+                    'total_price': price,
                 },
             )
             logger.info(
@@ -1302,6 +1304,7 @@ async def confirm_add_devices(callback: types.CallbackQuery, db_user: User, db: 
                 'cart_mode': 'add_devices',
                 'devices_to_add': devices_count,
                 'price_kopeks': price,
+                'total_price': price,
             },
         )
         logger.info(

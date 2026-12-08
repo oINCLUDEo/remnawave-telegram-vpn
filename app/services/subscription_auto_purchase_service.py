@@ -3163,43 +3163,26 @@ async def _process_single_cart(
         await clear_subscription_checkout_draft(user.id)
         return False
 
-    # Race condition guard (per-subscription): skip if THIS subscription was
-    # modified in the last 60 seconds (indicates a concurrent purchase just landed).
-    # When cart_sub_id is available we check the specific subscription's updated_at;
-    # otherwise fall back to the user-global last transaction check.
+    # Race condition guard: skip if a subscription was paid for in the last 60 seconds
+    # (a concurrent purchase just landed). It looks at the last payment, not at the
+    # subscription's updated_at: webhooks and traffic sync touch updated_at all the
+    # time, and the guard then skipped paid carts ("оплатил — не работает").
     if cart_mode in ('extend', 'tariff_purchase', 'daily_tariff_purchase', 'tariff_switch'):
         try:
-            if cart_sub_id:
-                from app.database.crud.subscription import get_subscription_by_id_for_user
-
-                target_sub = await get_subscription_by_id_for_user(db, cart_sub_id, user.id)
+            recent_transactions = await get_user_transactions(db, user.id, limit=1)
+            if recent_transactions:
+                last_tx = recent_transactions[0]
                 if (
-                    target_sub
-                    and target_sub.updated_at
-                    and (datetime.now(UTC) - target_sub.updated_at) < timedelta(seconds=60)
+                    last_tx.type == TransactionType.SUBSCRIPTION_PAYMENT
+                    and last_tx.created_at
+                    and (datetime.now(UTC) - last_tx.created_at) < timedelta(seconds=60)
                 ):
                     logger.info(
-                        'Автопокупка: пропускаем -- подписка обновлена секунд назад',
+                        'Автопокупка: пропускаем -- подписка уже куплена секунд назад',
                         format_user_id=_format_user_id(user),
-                        subscription_id=cart_sub_id,
-                        total_seconds=(datetime.now(UTC) - target_sub.updated_at).total_seconds(),
+                        total_seconds=(datetime.now(UTC) - last_tx.created_at).total_seconds(),
                     )
                     return False
-            else:
-                recent_transactions = await get_user_transactions(db, user.id, limit=1)
-                if recent_transactions:
-                    last_tx = recent_transactions[0]
-                    if (
-                        last_tx.type == TransactionType.SUBSCRIPTION_PAYMENT
-                        and last_tx.created_at
-                        and (datetime.now(UTC) - last_tx.created_at) < timedelta(seconds=60)
-                    ):
-                        logger.info(
-                            'Автопокупка: пропускаем -- подписка уже куплена секунд назад',
-                            format_user_id=_format_user_id(user),
-                            total_seconds=(datetime.now(UTC) - last_tx.created_at).total_seconds(),
-                        )
-                        return False
         except Exception as check_error:
             logger.warning(
                 'Автопокупка: ошибка проверки последней транзакции',
