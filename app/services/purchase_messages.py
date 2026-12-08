@@ -80,7 +80,7 @@ def build_subscription_ready_message(
                 ).format(date=date)
             )
         else:
-            lines.append(texts.t('SUBSCRIPTION_READY_LIMITED_NO_DATE', 'VPN включится сразу после смены тарифа.'))
+            lines.append(texts.t('SUBSCRIPTION_READY_LIMITED_NO_DATE', 'VPN сразу включится после смены тарифа.'))
     elif renewed or not settings.is_multi_tariff_enabled():
         lines.append(texts.t('SUBSCRIPTION_READY_NOTHING_TO_DO', 'Если VPN уже подключён, ничего делать не нужно.'))
     else:

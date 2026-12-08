@@ -1149,12 +1149,12 @@ def _get_subscription_status(
         if getattr(subscription, 'is_trial', False):
             reason = texts.t(
                 'SUB_STATUS_LIMITED_TRIAL_REASON',
-                'Кончились гигабайты для мобильного интернета.\n\nНа любом тарифе VPN включится сразу.',
+                'Кончились гигабайты для мобильного интернета.\n\nНа любом тарифе VPN сразу включится.',
             )
         else:
             reason = texts.t(
                 'SUB_STATUS_LIMITED_REASON',
-                'Кончились гигабайты для мобильного интернета.\n\nСмените тариф, и VPN включится сразу.',
+                'Кончились гигабайты для мобильного интернета.\n\nСмените тариф, и VPN сразу включится.',
             )
         # Word for word as the notification: the tariff is in «Моя подписка», and the counter
         # here comes from the bot's database, which the webhook does not refresh (19.6 of 20 under «off»).

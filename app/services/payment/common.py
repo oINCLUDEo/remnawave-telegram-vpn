@@ -276,7 +276,7 @@ async def build_topup_success_message(user: Any, amount_kopeks: int) -> tuple[st
     if vpn_off:
         # Without it a person reads «пополнен» as «работает» and writes «пополнил, а не работает».
         text += '\n\n' + texts.t(
-            'TOPUP_SUCCESS_LIMITED_NOTE', 'VPN пока выключен. Он включится сразу после смены тарифа.'
+            'TOPUP_SUCCESS_LIMITED_NOTE', 'VPN пока выключен. Он сразу включится после смены тарифа.'
         )
 
     rows: list[list[InlineKeyboardButton]] = []

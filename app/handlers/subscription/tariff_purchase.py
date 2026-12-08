@@ -2485,7 +2485,7 @@ async def show_tariff_extend(
         if date:
             note = texts.t('EXTEND_LIMITED_NOTE', 'Он включится {date} или сразу после смены тарифа.').format(date=date)
         else:
-            note = texts.t('EXTEND_LIMITED_NOTE_NO_DATE', 'Он включится сразу после смены тарифа.')
+            note = texts.t('EXTEND_LIMITED_NOTE_NO_DATE', 'Он сразу включится после смены тарифа.')
         await callback.message.edit_text(
             texts.t('EXTEND_LIMITED_TITLE', '⚠️ <b>Продление не включит VPN</b>') + '\n' + note,
             reply_markup=get_tariff_extend_keyboard(
@@ -3688,7 +3688,7 @@ def format_instant_switch_list_text(
     texts = get_texts(language)
     lines = [screen_title('tariff', texts.t('SUBSCRIPTION_BTN_TARIFF', 'Сменить тариф'))]
     if limited:
-        lines.append(texts.t('INSTANT_SWITCH_LIMITED_HINT', 'На этих тарифах VPN включится сразу.'))
+        lines.append(texts.t('INSTANT_SWITCH_LIMITED_HINT', 'На этих тарифах VPN сразу включится.'))
     else:
         lines += [
             '',
@@ -3833,9 +3833,9 @@ def _instant_switch_preview_text(
         ]
     elif subscription is not None and subscription.status == SubscriptionStatus.LIMITED.value:
         if paid:
-            lines.append(texts.t('INSTANT_SWITCH_LIMITED_ON', 'VPN включится сразу после оплаты.'))
+            lines.append(texts.t('INSTANT_SWITCH_LIMITED_ON', 'VPN сразу включится после оплаты.'))
         else:
-            lines.append(texts.t('INSTANT_SWITCH_LIMITED_ON_FREE', 'VPN включится сразу после перехода.'))
+            lines.append(texts.t('INSTANT_SWITCH_LIMITED_ON_FREE', 'VPN сразу включится после перехода.'))
 
     facts = [f'📱 {_tariff_devices(texts, language, new_tariff.device_limit)}']
     if not limit:
