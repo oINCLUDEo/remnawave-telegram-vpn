@@ -259,7 +259,7 @@ async def handle_ticket_message_input(message: types.Message, state: FSMContext,
         # Ограничим длину подтверждения чтобы не упереться в лимиты
         safe_title = html.escape(title if len(title) <= 200 else (title[:197] + '...'))
         creation_text = (
-            f'✅ <b>Тикет #{ticket.id} создан</b>\n\n'
+            f'✅ <b>Вопрос #{ticket.id} отправлен</b>\n\n'
             f'📝 Заголовок: {safe_title}\n'
             f'📊 Статус: {ticket.status_emoji} '
             f'{texts.t("TICKET_STATUS_OPEN", "Открыт")}\n'
@@ -542,7 +542,7 @@ async def view_ticket(callback: types.CallbackQuery, db_user: User, db: AsyncSes
     }.get(ticket.status, ticket.status)
 
     header = (
-        f'🎫 Тикет #{ticket.id}\n\n'
+        f'✏️ Вопрос #{ticket.id}\n\n'
         f'📝 Заголовок: {html.escape(ticket.title or "")}\n'
         f'📊 Статус: {ticket.status_emoji} {status_text}\n'
         f'📅 Создан: {format_local_datetime(ticket.created_at, "%d.%m.%Y %H:%M")}\n\n'

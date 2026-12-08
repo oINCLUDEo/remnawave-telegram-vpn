@@ -204,6 +204,7 @@ async def build_topup_success_message(user: Any, amount_kopeks: int) -> tuple[st
     balance = None
     covered_renewal_date = None
     next_button: InlineKeyboardButton | None = None
+    vpn_off = False
 
     user_id = getattr(user, 'id', None)
     if user_id:
@@ -218,7 +219,24 @@ async def build_topup_success_message(user: Any, amount_kopeks: int) -> tuple[st
                         (sub for sub in fresh_user.subscriptions or [] if sub.is_active and not sub.is_trial),
                         None,
                     )
-                    if subscription is None:
+                    # Out of mobile gigabytes: renewing would not bring them back, a bigger tariff does.
+                    limited = next(
+                        (
+                            sub
+                            for sub in fresh_user.subscriptions or []
+                            if sub.actual_status == 'limited' and not sub.is_trial
+                        ),
+                        None,
+                    )
+                    if subscription is None and limited is not None:
+                        vpn_off = True
+                        next_button = icon_button(
+                            'tariff',
+                            texts.t('MAIN_MENU_BTN_CHANGE_TARIFF', 'Сменить тариф'),
+                            callback_data='instant_switch',
+                            style=STYLE_PAY,
+                        )
+                    elif subscription is None:
                         next_button = icon_button(
                             'buy',
                             texts.t('MAIN_MENU_BTN_BUY', 'Купить подписку'),
@@ -246,7 +264,8 @@ async def build_topup_success_message(user: Any, amount_kopeks: int) -> tuple[st
 
     texts = get_texts(language)
     fmt = settings.format_price
-    if balance is None:
+    # «Теперь на балансе» only says something new when there was money before the top-up.
+    if balance is None or balance <= amount_kopeks:
         template = texts.t('TOPUP_SUCCESS_SHORT', '{icon} <b>Баланс пополнен на {amount}</b>')
     else:
         template = texts.t('TOPUP_SUCCESS', '{icon} <b>Баланс пополнен на {amount}</b>\nТеперь на балансе {balance}.')
@@ -254,6 +273,11 @@ async def build_topup_success_message(user: Any, amount_kopeks: int) -> tuple[st
     if covered_renewal_date is not None:
         covered = texts.t('TOPUP_SUCCESS_RENEWAL_COVERED', 'Хватит на продление {date}.')
         text += '\n' + covered.format(date=format_human_date(covered_renewal_date, language))
+    if vpn_off:
+        # Without it a person reads «пополнен» as «работает» and writes «пополнил, а не работает».
+        text += '\n\n' + texts.t(
+            'TOPUP_SUCCESS_LIMITED_NOTE', 'VPN пока выключен. Он включится сразу после смены тарифа.'
+        )
 
     rows: list[list[InlineKeyboardButton]] = []
     if next_button is not None:

@@ -29,8 +29,11 @@ _DYNAMIC_LANGUAGE_CONFIGS = {
         'unlimited_pattern': '📊 Безлимит - {price}',
         'support_info': (
             '💬 <b>Поддержка</b>\n'
-            'Обычно отвечаем в течение часа.\n\n'
-            'Чтобы мы помогли быстрее, укажите устройство и опишите, что не работает.'
+            'Стараемся отвечать за несколько минут.\n\n'
+            '<b>Чтобы помочь сразу, напишите:</b>\n'
+            '• устройство\n'
+            '• оператора\n'
+            '• что не работает'
         ),
     },
     'fa': {
@@ -49,12 +52,12 @@ _DYNAMIC_LANGUAGE_CONFIGS = {
         'traffic_pattern': '📊 {size} GB - {price}',
         'unlimited_pattern': '📊 Unlimited - {price}',
         'support_info': (
-            '\n🛟 <b>RemnaWave Support</b>\n\n'
-            'This is the ticket center: create requests, view replies and history.\n\n'
-            '• 🎫 Create ticket — describe your issue or question\n'
-            '• 📋 My tickets — status and conversation\n'
-            '• 💬 Contact — message directly if needed\n\n'
-            'Prefer tickets — it helps us respond faster and keep context.\n'
+            '💬 <b>Support</b>\n'
+            'We try to reply within a few minutes.\n\n'
+            '<b>To help right away, tell us:</b>\n'
+            '• your device\n'
+            '• your mobile operator\n'
+            '• what is not working'
         ),
     },
     'ua': {

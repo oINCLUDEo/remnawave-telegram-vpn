@@ -115,7 +115,11 @@ def _invoice_text(texts, title: str, extra_line: str | None = None, paid_tariff:
         arrives = texts.t('PAYMENT_INVOICE_SUBSCRIPTION_ARRIVES', 'Подписка включится сама сразу после оплаты.')
     else:
         arrives = texts.t('PAYMENT_INVOICE_ARRIVES', 'Деньги придут на баланс сразу после оплаты.')
-    lines = [title, arrives]
+    # The payment page often does not open with the VPN on (chats 136, 151, 178, 185, 208).
+    vpn_off_hint = texts.t(
+        'PAYMENT_INVOICE_VPN_OFF_HINT', '<i>Если страница не открывается, выключите VPN и откройте её снова.</i>'
+    )
+    lines = [title, arrives, '', vpn_off_hint]
     if extra_line:
         lines.append(extra_line)
     statement_name = (settings.YOOKASSA_STATEMENT_NAME or '').strip()
@@ -139,11 +143,10 @@ def _invoice_keyboard(
         # The amount on the button answers "how much will be charged".
         pay_label = texts.t('PAYMENT_PAY_BUTTON', 'Оплатить {amount}').format(amount=texts.format_price(amount_kopeks))
         rows.append([icon_button('payment', pay_label, url=confirmation_url, style=STYLE_PAY)])
-    # «Проверить, прошла ли оплата» says why to press it; it is too long to share a row.
     rows.append(
         [
             types.InlineKeyboardButton(
-                text=texts.t('PAYMENT_CHECK_BUTTON', 'Проверить, прошла ли оплата'),
+                text=texts.t('PAYMENT_CHECK_BUTTON', 'Проверить оплату'),
                 callback_data=f'check_yookassa_{local_payment_id}',
             )
         ]

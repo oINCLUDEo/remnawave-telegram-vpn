@@ -180,7 +180,6 @@ async def build_main_menu(db: AsyncSession, db_user: User) -> tuple[str, types.I
         subscription=subscription,
         custom_buttons=custom_buttons,
         auth_type=getattr(db_user, 'auth_type', None),
-        trial_days=await _trial_days_if_available(db, db_user),
     )
     return menu_text, keyboard
 
@@ -1140,8 +1139,26 @@ def _get_subscription_status(
         return _status_card(texts.t('SUB_STATUS_DISABLED', '🚫 <b>Подписка отключена</b>'), plan_line)
 
     if actual_status == 'limited':
-        headline = texts.t('SUB_STATUS_LIMITED', '⚠️ <b>Трафик закончился</b>')
-        return _status_card(headline, plan_line, traffic_line)
+        # The panel switches the whole VPN off when the mobile gigabytes run out;
+        # renewing does not bring them back, a tariff with a bigger limit does.
+        from app.services.subscription_service import limited_until_suffix
+
+        headline = texts.t('SUB_STATUS_LIMITED', '⚠️ <b>VPN выключен{until}</b>').format(
+            until=limited_until_suffix(texts, tariff, subscription)
+        )
+        if getattr(subscription, 'is_trial', False):
+            reason = texts.t(
+                'SUB_STATUS_LIMITED_TRIAL_REASON',
+                'Кончились гигабайты для мобильного интернета.\n\nНа любом тарифе VPN включится сразу.',
+            )
+        else:
+            reason = texts.t(
+                'SUB_STATUS_LIMITED_REASON',
+                'Кончились гигабайты для мобильного интернета.\n\nСмените тариф, и VPN включится сразу.',
+            )
+        # Word for word as the notification: the tariff is in «Моя подписка», and the counter
+        # here comes from the bot's database, which the webhook does not refresh (19.6 of 20 under «off»).
+        return _status_card(headline, reason)
 
     if actual_status == 'expired':
         if getattr(subscription, 'is_trial', False):

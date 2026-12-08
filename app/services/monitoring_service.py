@@ -1709,18 +1709,22 @@ class MonitoringService:
         except Exception as e:
             logger.error('Ошибка обработки автоплатежей', error=e)
 
-    async def _renewal_price_line(self, db: AsyncSession | None, user: User, subscription: Subscription, texts) -> str:
-        """« Продление стоит 149 ₽.» with the user's own tariff and discounts; empty when unknown."""
+    async def _renewal_price(self, db: AsyncSession | None, user: User, subscription: Subscription) -> int | None:
+        """The renewal price with the user's own tariff and discounts, or None when unknown."""
         if db is None:
-            return ''
+            return None
         try:
             from app.utils.subscription_utils import get_renewal_price
 
             fresh_user = await get_user_by_id(db, user.id) or user
-            price = await get_renewal_price(db, subscription, fresh_user)
+            return await get_renewal_price(db, subscription, fresh_user) or None
         except Exception as error:
             logger.warning('Не удалось узнать цену продления', subscription_id=subscription.id, error=error)
-            return ''
+            return None
+
+    async def _renewal_price_line(self, db: AsyncSession | None, user: User, subscription: Subscription, texts) -> str:
+        """« Продление стоит 149 ₽.» with the user's own tariff and discounts; empty when unknown."""
+        price = await self._renewal_price(db, user, subscription)
         if not price:
             return ''
         return ' ' + texts.t('SUBSCRIPTION_RENEW_PRICE_LINE', 'Продление стоит {price}.').format(
@@ -1745,23 +1749,24 @@ class MonitoringService:
             return f'tariff_extend:{tariff.id}:{period}'
         return 'subscription_extend'
 
-    def _renew_keyboard(self, texts, subscription: Subscription, *, with_support: bool = False):
-        """«Продлить подписку» (and «Поддержка»): the renewal flow itself offers payment methods if money is short."""
+    def _renew_keyboard(
+        self, texts, subscription: Subscription, *, with_support: bool = False, price: int | None = None
+    ):
+        """«Продлить подписку» (and «Поддержка»): the renewal flow itself offers payment methods if money is short.
+
+        With *price* the button names it, «Продлить за 99 ₽», and opens that payment at once.
+        """
         from aiogram.types import InlineKeyboardMarkup
 
         from app.keyboards.icons import icon_button
 
-        extend_callback = f'se:{subscription.id}' if settings.is_multi_tariff_enabled() else 'subscription_extend'
-        rows = [
-            [
-                icon_button(
-                    'renew',
-                    texts.t('MAIN_MENU_BTN_RENEW', 'Продлить подписку'),
-                    callback_data=extend_callback,
-                    style=STYLE_PAY,
-                )
-            ]
-        ]
+        if price:
+            label = texts.t('RENEW_FOR_PRICE_BUTTON', 'Продлить за {price}').format(price=settings.format_price(price))
+            extend_callback = self._renew_callback(subscription)
+        else:
+            label = texts.t('MAIN_MENU_BTN_RENEW', 'Продлить подписку')
+            extend_callback = f'se:{subscription.id}' if settings.is_multi_tariff_enabled() else 'subscription_extend'
+        rows = [[icon_button('renew', label, callback_data=extend_callback, style=STYLE_PAY)]]
         if with_support:
             from app.keyboards.main_menu import _is_support_enabled, _support_button
 
@@ -2250,16 +2255,18 @@ class MonitoringService:
         """A day after a paid subscription ended: the price of the user's own tariff and a way to ask for help."""
         try:
             texts = get_texts(user.language)
+            # The price is on the button, «Продлить за 99 ₽», not in the text.
+            price = await self._renewal_price(db, user, subscription)
             message = texts.t(
                 'SUBSCRIPTION_EXPIRED_DAY1',
                 '{icon} <b>Подписка{tariff_label} закончилась {end_date}</b>\n'
-                'VPN всё ещё выключен. Продлите, и он заработает сразу после оплаты, без новой настройки.{price_line}\n'
+                'После продления всё заработает как раньше, без новой настройки.\n\n'
                 'Если что-то не устроило, напишите нам, разберёмся.',
             ).format(
                 icon=tg_emoji('expired'),
                 tariff_label=self._tariff_suffix(subscription),
                 end_date=format_human_date(subscription.end_date, user.language),
-                price_line=await self._renewal_price_line(db, user, subscription, texts),
+                price_line='',  # a text set in the admin panel may still have the old placeholder
             )
 
             sent = await self._send_message_with_logo(
@@ -2267,7 +2274,7 @@ class MonitoringService:
                 chat_id=user.telegram_id,
                 text=message,
                 parse_mode='HTML',
-                reply_markup=self._renew_keyboard(texts, subscription, with_support=True),
+                reply_markup=self._renew_keyboard(texts, subscription, with_support=True, price=price),
                 disable_notification=is_quiet_hours(),
             )
             await self._replace_renewal_reminder(user, subscription, sent)

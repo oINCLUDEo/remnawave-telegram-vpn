@@ -47,16 +47,9 @@ class MaintenanceService:
 
     def get_maintenance_message(self) -> str:
         if self._status.auto_enabled:
-            last_check_display = format_local_datetime(self._status.last_check, '%H:%M:%S', 'неизвестно')
-            return f"""
-🔧 Технические работы!
-
-Сервис временно недоступен из-за проблем с подключением к серверам.
-
-⏰ Мы работаем над восстановлением. Попробуйте через несколько минут.
-
-🔄 Последняя проверка: {last_check_display}
-"""
+            # Auto mode means the bot lost its panel, not that the VPN is down. No tags: on a button
+            # tap this text is a popup (show_alert), where HTML does not work and 200 characters is the limit.
+            return '🔧 Бот временно недоступен\nVPN от бота не зависит. Попробуйте снова через несколько минут.'
         return settings.get_maintenance_message()
 
     async def _send_admin_notification(self, message: str, alert_type: str = 'info'):

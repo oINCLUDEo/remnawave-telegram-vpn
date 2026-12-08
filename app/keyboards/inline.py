@@ -264,7 +264,6 @@ def get_main_menu_keyboard(
     is_moderator: bool = False,
     custom_buttons: list[InlineKeyboardButton] | None = None,
     auth_type: str | None = None,
-    trial_days: int | None = None,
 ) -> InlineKeyboardMarkup:
     from app.keyboards.main_menu import build_main_menu_keyboard
 
@@ -277,7 +276,6 @@ def get_main_menu_keyboard(
         is_admin=is_admin,
         is_moderator=is_moderator,
         custom_buttons=custom_buttons,
-        trial_days=trial_days,
     )
 
 
@@ -1490,12 +1488,10 @@ def get_support_keyboard(language: str = DEFAULT_LANGUAGE) -> InlineKeyboardMark
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=texts.t('CREATE_TICKET_BUTTON', '🎫 Создать тикет'), callback_data='create_ticket'
-                )
+                    text=texts.t('CREATE_TICKET_BUTTON', '✏️ Задать вопрос'), callback_data='create_ticket'
+                ),
+                InlineKeyboardButton(text=texts.t('MY_TICKETS_BUTTON', '📋 Мои вопросы'), callback_data='my_tickets'),
             ]
-        )
-        rows.append(
-            [InlineKeyboardButton(text=texts.t('MY_TICKETS_BUTTON', '📋 Мои тикеты'), callback_data='my_tickets')]
         )
     # Direct contact
     if contact_enabled and settings.get_support_contact_url():
@@ -1507,6 +1503,11 @@ def get_support_keyboard(language: str = DEFAULT_LANGUAGE) -> InlineKeyboardMark
                 )
             ]
         )
+    from app.keyboards.main_menu import ios_happ_guide_button
+
+    ios_guide = ios_happ_guide_button(texts)
+    if ios_guide:
+        rows.append([ios_guide])
     rows.append([InlineKeyboardButton(text=texts.BACK, callback_data='back_to_menu')])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

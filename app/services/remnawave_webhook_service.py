@@ -35,7 +35,7 @@ from app.database.crud.subscription import (
 )
 from app.database.crud.user import get_user_by_id, get_user_by_remnawave_uuid, get_user_by_telegram_id
 from app.database.models import Subscription, SubscriptionServer, SubscriptionStatus, User
-from app.keyboards.icons import ICONS
+from app.keyboards.icons import ICONS, icon_label
 from app.localization.texts import get_texts
 from app.services.admin_notification_service import AdminNotificationService
 from app.services.notification_delivery_service import NotificationType, notification_delivery_service
@@ -51,6 +51,7 @@ _TEXT_KEY_TO_NOTIFICATION_TYPE: dict[str, NotificationType] = {
     'WEBHOOK_SUB_DISABLED': NotificationType.WEBHOOK_SUB_DISABLED,
     'WEBHOOK_SUB_ENABLED': NotificationType.WEBHOOK_SUB_ENABLED,
     'WEBHOOK_SUB_LIMITED': NotificationType.WEBHOOK_SUB_LIMITED,
+    'WEBHOOK_SUB_LIMITED_TRIAL': NotificationType.WEBHOOK_SUB_LIMITED,
     'WEBHOOK_SUB_TRAFFIC_RESET': NotificationType.WEBHOOK_SUB_TRAFFIC_RESET,
     'WEBHOOK_SUB_DELETED': NotificationType.WEBHOOK_SUB_DELETED,
     'WEBHOOK_SUB_REVOKED': NotificationType.WEBHOOK_SUB_REVOKED,
@@ -72,6 +73,7 @@ _TEXT_KEY_TO_SETTING: dict[str, str] = {
     'WEBHOOK_SUB_DISABLED': 'WEBHOOK_NOTIFY_SUB_STATUS',
     'WEBHOOK_SUB_ENABLED': 'WEBHOOK_NOTIFY_SUB_STATUS',
     'WEBHOOK_SUB_LIMITED': 'WEBHOOK_NOTIFY_SUB_LIMITED',
+    'WEBHOOK_SUB_LIMITED_TRIAL': 'WEBHOOK_NOTIFY_SUB_LIMITED',
     'WEBHOOK_SUB_TRAFFIC_RESET': 'WEBHOOK_NOTIFY_TRAFFIC_RESET',
     'WEBHOOK_SUB_DELETED': 'WEBHOOK_NOTIFY_SUB_DELETED',
     'WEBHOOK_SUB_REVOKED': 'WEBHOOK_NOTIFY_SUB_REVOKED',
@@ -654,16 +656,39 @@ class RemnaWaveWebhookService:
             ]
         )
 
-    def _get_traffic_keyboard(self, user: User) -> InlineKeyboardMarkup:
+    def _get_traffic_keyboard(
+        self, user: User, subscription: Subscription | None = None, *, vpn_off: bool = False
+    ) -> InlineKeyboardMarkup:
+        """Out of mobile gigabytes there is no top-up: a tariff with a bigger limit, or the first tariff after a trial.
+
+        The button is green only once the VPN is off (*vpn_off*): at 80% it still works.
+        """
         texts = get_texts(user.language)
-        buy_text = texts.get('BUY_TRAFFIC_BUTTON', 'Buy traffic')
+        if subscription is not None and subscription.is_trial:
+            action_text = icon_label('tariff', texts.get('MAIN_MENU_BTN_CHOOSE_TARIFF', 'Choose a plan'))
+            action_callback = 'menu_buy'
+        else:
+            action_text = icon_label('tariff', texts.get('MAIN_MENU_BTN_CHANGE_TARIFF', 'Change plan'))
+            action_callback = 'instant_switch'
         sub_text = texts.get('MY_SUBSCRIPTION_BUTTON', 'My subscription')
         return InlineKeyboardMarkup(
             inline_keyboard=[
-                [build_miniapp_or_callback_button(text=buy_text, callback_data='buy_traffic')],
+                [
+                    build_miniapp_or_callback_button(
+                        text=action_text, callback_data=action_callback, style='success' if vpn_off else None
+                    )
+                ],
                 [build_miniapp_or_callback_button(text=sub_text, callback_data='menu_subscription')],
             ]
         )
+
+    async def _limited_until(self, db: AsyncSession, user: User, subscription: Subscription) -> str:
+        """« до 1 января» — when the mobile gigabytes come back, or ''."""
+        from app.database.crud.tariff import get_tariff_by_id
+        from app.services.subscription_service import limited_until_suffix
+
+        tariff = await get_tariff_by_id(db, subscription.tariff_id) if subscription.tariff_id else None
+        return limited_until_suffix(get_texts(user.language), tariff, subscription)
 
     async def _notify_user(
         self,
@@ -720,13 +745,14 @@ class RemnaWaveWebhookService:
 
         # Append "Close" button to every webhook notification keyboard
         close_text = texts.get('WEBHOOK_CLOSE_BUTTON', '✖️ Закрыть')
-        close_row = [InlineKeyboardButton(text=close_text, callback_data='webhook:close')]
-        if reply_markup:
-            reply_markup = InlineKeyboardMarkup(
-                inline_keyboard=[*reply_markup.inline_keyboard, close_row],
-            )
+        close = InlineKeyboardButton(text=close_text, callback_data='webhook:close')
+        rows = [list(row) for row in reply_markup.inline_keyboard] if reply_markup else []
+        # «Моя подписка» and «Закрыть» are both secondary, so they share a row.
+        if rows and len(rows[-1]) == 1 and rows[-1][0].callback_data == 'menu_subscription':
+            rows[-1].append(close)
         else:
-            reply_markup = InlineKeyboardMarkup(inline_keyboard=[close_row])
+            rows.append([close])
+        reply_markup = InlineKeyboardMarkup(inline_keyboard=rows)
 
         notification_type = _TEXT_KEY_TO_NOTIFICATION_TYPE.get(text_key)
         if not notification_type:
@@ -898,6 +924,18 @@ class RemnaWaveWebhookService:
             return
 
         self._stamp_webhook_update(subscription)
+        if subscription.end_date and subscription.end_date <= now:
+            # The term is over (e.g. the reserve access ran out): that is "expired", not
+            # "disabled". DISABLED made the top-up auto-purchase drop the paid cart
+            # (subscription_auto_purchase_service._is_subscription_disabled) and told
+            # the person the subscription was disabled.
+            if subscription.status != SubscriptionStatus.EXPIRED.value:
+                await expire_subscription(db, subscription)
+            else:
+                await db.commit()
+            logger.info('Webhook user.disabled: срок вышел, подписка помечена истёкшей', subscription_id=subscription.id)
+            return
+
         if subscription.status != SubscriptionStatus.DISABLED.value:
             await deactivate_subscription(db, subscription)
             logger.info('Webhook: subscription disabled for user', subscription_id=subscription.id, user_id=user.id)
@@ -978,7 +1016,11 @@ class RemnaWaveWebhookService:
             await db.commit()
 
         await self._notify_user(
-            user, 'WEBHOOK_SUB_LIMITED', reply_markup=self._get_traffic_keyboard(user), subscription=subscription
+            user,
+            'WEBHOOK_SUB_LIMITED_TRIAL' if subscription.is_trial else 'WEBHOOK_SUB_LIMITED',
+            reply_markup=self._get_traffic_keyboard(user, subscription, vpn_off=True),
+            format_kwargs={'until': await self._limited_until(db, user, subscription)},
+            subscription=subscription,
         )
 
     async def _notify_reserve_grace_traffic_exhausted(self, user: User, subscription: Subscription) -> None:
@@ -1539,8 +1581,11 @@ class RemnaWaveWebhookService:
         await self._notify_user(
             user,
             'WEBHOOK_SUB_BANDWIDTH_THRESHOLD',
-            reply_markup=self._get_traffic_keyboard(user),
-            format_kwargs={'percent': percent_str},
+            reply_markup=self._get_traffic_keyboard(user, subscription),
+            format_kwargs={
+                'percent': percent_str,
+                'until': await self._limited_until(db, user, subscription) if subscription else '',
+            },
             subscription=subscription,
         )
 

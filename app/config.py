@@ -155,7 +155,7 @@ class Settings(BaseSettings):
     DEFAULT_DEVICE_LIMIT: int = 1
     DEFAULT_TRAFFIC_RESET_STRATEGY: str = 'MONTH'
     RESET_TRAFFIC_ON_PAYMENT: bool = False
-    RESET_TRAFFIC_ON_TARIFF_SWITCH: bool = True
+    RESET_TRAFFIC_ON_TARIFF_SWITCH: bool = False  # При смене тарифа израсходованные гигабайты сохраняются
     MAX_DEVICES_LIMIT: int = 20
 
     TRIAL_WARNING_HOURS: int = 2
@@ -618,6 +618,9 @@ class Settings(BaseSettings):
     # Стиль кнопок Cabinet: primary (синий), success (зелёный), danger (красный), '' (по умолчанию для каждой секции)
     CABINET_BUTTON_STYLE: str = ''
     CONNECT_BUTTON_MODE: str = 'miniapp_subscription'
+    # Видео «как сменить регион App Store»: Happ нет в российском App Store.
+    # Файл в репозитории, file_id или URL. Пусто — кнопки «На iPhone нет Happ?» нет.
+    IOS_HAPP_GUIDE_MEDIA: str = 'assets/ios_happ_guide.mp4'
     MINIAPP_CUSTOM_URL: str = ''
     MINIAPP_STATIC_PATH: str = 'miniapp'
 

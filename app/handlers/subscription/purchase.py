@@ -3216,22 +3216,23 @@ def _trial_started_text(texts, subscription: Subscription, charged_amount: int =
     from .tariff_purchase import _tariff_devices
 
     language = texts.language
-    title = texts.t('TRIAL_STARTED_TITLE', '{icon} <b>Бесплатная подписка включена до {end_date}</b>').format(
+    title = texts.t('TRIAL_STARTED_TITLE', '{icon} <b>Бесплатно до {end_date}</b>').format(
         icon=tg_emoji('trial'),
         end_date=format_human_date(subscription.end_date, language),
     )
     lines = [title]
 
     if link_ready:
-        lines.append(
+        lines += [
+            '',
             texts.t(
                 'TRIAL_STARTED_NEXT_STEP',
-                'Осталось подключиться, это займёт пару минут:\n\n'
+                'Осталось подключиться:\n'
                 '1. Нажмите «Подключиться».\n'
-                '2. Установите приложение со страницы.\n'
-                '3. Добавьте подписку одной кнопкой.',
-            )
-        )
+                '2. Установите приложение.\n'
+                '3. Добавьте в него подписку одной кнопкой.',
+            ),
+        ]
     else:
         lines += [
             '',
@@ -3246,10 +3247,12 @@ def _trial_started_text(texts, subscription: Subscription, charged_amount: int =
         if subscription.traffic_limit_gb:
             facts = texts.t(
                 'TRIAL_STARTED_FACTS_LIMITED',
-                '📱 {devices}, безлимитный трафик и {gb} ГБ на обходе белых списков',
+                '📱 {devices}\n📈 {gb} ГБ для мобильного интернета',
             ).format(devices=devices, gb=subscription.traffic_limit_gb)
         else:
-            facts = texts.t('TRIAL_STARTED_FACTS_UNLIMITED', '📱 {devices}, безлимитный трафик').format(devices=devices)
+            facts = texts.t('TRIAL_STARTED_FACTS_UNLIMITED', '📱 {devices}\n📈 Гигабайты не считаются').format(
+                devices=devices
+            )
         lines += ['', facts[0].upper() + facts[1:]]
 
     if charged_amount > 0:
@@ -3266,7 +3269,12 @@ def _build_trial_success_keyboard(
     texts, subscription: Subscription, *, link_ready: bool = True
 ) -> InlineKeyboardMarkup:
     """One coloured button, «Подключиться», opening the same thing as in the main menu, and support under it."""
-    from app.keyboards.main_menu import _is_support_enabled, connect_button, write_support_button
+    from app.keyboards.main_menu import (
+        _is_support_enabled,
+        connect_button,
+        ios_happ_guide_button,
+        write_support_button,
+    )
 
     rows: list[list[InlineKeyboardButton]] = []
     if link_ready:
@@ -3275,6 +3283,9 @@ def _build_trial_success_keyboard(
             happ_row = get_happ_download_button_row(texts)
             if happ_row:
                 rows.append(happ_row)
+        ios_guide = ios_happ_guide_button(texts)
+        if ios_guide:
+            rows.append([ios_guide])
     else:
         rows.append(
             [

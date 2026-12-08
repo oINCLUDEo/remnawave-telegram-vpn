@@ -40,7 +40,7 @@ def build_subscription_ready_message(
     it says what was charged and what is left. *details* is an optional line
     about the tariff: devices and traffic.
     """
-    from app.keyboards.main_menu import connect_button
+    from app.keyboards.main_menu import _loaded_tariff, connect_button
 
     language = getattr(user, 'language', None) or 'ru'
     texts = get_texts(language)
@@ -61,9 +61,27 @@ def build_subscription_ready_message(
         )
     ]
 
+    # Renewed out of mobile gigabytes: the subscription is paid, the VPN stays off
+    # until they come back (crud extend_subscription keeps LIMITED), so the next step
+    # is a tariff with a bigger limit, not «Подключиться».
+    vpn_off = getattr(subscription, 'status', None) == 'limited'
+
     # What to do now. Renewing keeps the same link, and so does a purchase
     # when the person has one subscription; with several, a new one has its own.
-    if renewed or not settings.is_multi_tariff_enabled():
+    if vpn_off:
+        from app.services.subscription_service import limited_until_date
+
+        date = limited_until_date(texts, _loaded_tariff(subscription), subscription)
+        if date:
+            lines.append(
+                texts.t(
+                    'SUBSCRIPTION_READY_LIMITED',
+                    'VPN включится {date}, когда вернутся гигабайты, или сразу после смены тарифа.',
+                ).format(date=date)
+            )
+        else:
+            lines.append(texts.t('SUBSCRIPTION_READY_LIMITED_NO_DATE', 'VPN включится сразу после смены тарифа.'))
+    elif renewed or not settings.is_multi_tariff_enabled():
         lines.append(texts.t('SUBSCRIPTION_READY_NOTHING_TO_DO', 'Если VPN уже подключён, ничего делать не нужно.'))
     else:
         lines.append(texts.t('SUBSCRIPTION_READY_CONNECT', 'Нажмите «Подключиться» и добавьте подписку в приложение.'))
@@ -83,9 +101,21 @@ def build_subscription_ready_message(
     lines.append(f'🧾 {money}')
 
     sub_suffix = f':{subscription.id}' if settings.is_multi_tariff_enabled() else ''
+    if vpn_off:
+        from app.keyboards.icons import STYLE_PAY, icon_button
+
+        daily =getattr(_loaded_tariff(subscription), 'is_daily', False)
+        first = icon_button(
+            'tariff',
+            texts.t('MAIN_MENU_BTN_CHANGE_TARIFF', 'Сменить тариф'),
+            callback_data='tariff_switch' if daily else 'instant_switch',
+            style=STYLE_PAY,
+        )
+    else:
+        first = connect_button(texts, subscription, sub_suffix=sub_suffix)
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
-            [connect_button(texts, subscription, sub_suffix=sub_suffix)],
+            [first],
             [InlineKeyboardButton(text=texts.t('MAIN_MENU_BUTTON', '🏠 Главное меню'), callback_data='back_to_menu')],
         ]
     )

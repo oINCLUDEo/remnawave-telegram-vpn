@@ -18,6 +18,7 @@ from app.database.crud.subscription import (
     get_active_subscriptions_by_user_id,
     get_subscription_by_id_for_user,
     get_subscription_by_user_id,
+    reactivate_subscription,
     restore_reserve_grace_if_active,
 )
 from app.database.crud.tariff import get_tariff_by_id, get_tariffs_for_user
@@ -26,7 +27,7 @@ from app.database.crud.user import subtract_user_balance
 from app.database.database import AsyncSessionLocal
 from app.database.models import Subscription, SubscriptionStatus, Tariff, Transaction, TransactionType, User
 from app.keyboards.common import back_button
-from app.keyboards.icons import STYLE_PAY, screen_title, tg_emoji
+from app.keyboards.icons import STYLE_PAY, icon_button, screen_title, tg_emoji
 from app.localization.texts import get_texts
 from app.services.admin_notification_service import AdminNotificationService
 from app.services.purchase_messages import CELEBRATION_EFFECT_ID, build_subscription_ready_message, subscription_details
@@ -156,15 +157,32 @@ def _period_label(texts, language: str | None, days: int) -> str:
 
 
 def _tariff_bypass(texts, tariff: Tariff) -> str:
-    """«50 ГБ обхода»: the tariff's gigabytes count only on the servers that bypass whitelists."""
+    """«мобильный интернет 50 ГБ», for a sentence: the gigabytes count only on the servers for mobile internet."""
     if not tariff.traffic_limit_gb:
-        return texts.t('TARIFF_BYPASS_UNLIMITED_SHORT', 'безлимитный трафик')
-    return texts.t('TARIFF_BYPASS_SHORT', '{gb} ГБ обхода').format(gb=tariff.traffic_limit_gb)
+        return texts.t('TARIFF_BYPASS_UNLIMITED_SHORT', 'мобильный интернет без лимита')
+    return texts.t('TARIFF_BYPASS_SHORT', 'мобильный интернет {gb} ГБ').format(gb=tariff.traffic_limit_gb)
+
+
+# Between two facts on one line: no-break spaces, so a client does not squeeze them into one.
+_FACT_GAP = '   '
 
 
 def _tariff_facts(texts, language: str | None, tariff: Tariff) -> str:
-    """«2 устройства · 50 ГБ обхода»: what a tariff gives, in the same words on every screen."""
-    return f'{_tariff_devices(texts, language, tariff.device_limit)} · {_tariff_bypass(texts, tariff)}'
+    """«📱 2 устройства   📈 50 ГБ»: what a tariff gives, in the same words and icons on every screen.
+
+    📈 is the bot's sign for the gigabytes of mobile internet, so the line keeps them short.
+    """
+    if tariff.traffic_limit_gb:
+        gigabytes = texts.t('TARIFF_FACT_GB', '{gb} ГБ').format(gb=tariff.traffic_limit_gb)
+    else:
+        gigabytes = texts.t('TARIFF_FACT_GB_UNLIMITED', 'без лимита')
+    return f'📱 {_tariff_devices(texts, language, tariff.device_limit)}{_FACT_GAP}📈 {gigabytes}'
+
+
+def _resets_monthly(tariff: Tariff) -> bool:
+    """The tariff's gigabytes come back every month, so a line may say «в месяц»."""
+    mode = (getattr(tariff, 'traffic_reset_mode', None) or settings.DEFAULT_TRAFFIC_RESET_STRATEGY or '').upper()
+    return mode in {'MONTH', 'MONTH_ROLLING'}
 
 
 def _tariff_icon_and_name(tariff: Tariff) -> tuple[str, str]:
@@ -181,19 +199,16 @@ def _tariff_icon_and_name(tariff: Tariff) -> tuple[str, str]:
 
 
 def _tariff_servers_lines(texts, tariff: Tariff) -> list[str]:
-    """The tariff's traffic in full, for its own screen."""
+    """The tariff's gigabytes in full, for its own screen: first what it has, then where they do not count."""
     if not tariff.traffic_limit_gb:
-        return [
-            texts.t('TARIFF_ALL_UNLIMITED_LINE', 'Безлимитный трафик на всех серверах, включая обход белых списков')
-        ]
-    mode = (getattr(tariff, 'traffic_reset_mode', None) or settings.DEFAULT_TRAFFIC_RESET_STRATEGY or '').upper()
-    if mode in {'MONTH', 'MONTH_ROLLING'}:
-        bypass = texts.t('TARIFF_BYPASS_MONTHLY_LINE', '{gb} ГБ в месяц на серверах обхода белых списков')
+        return [texts.t('TARIFF_ALL_UNLIMITED_LINE', '📈 Гигабайты не считаются, в том числе для мобильного интернета')]
+    if _resets_monthly(tariff):
+        bypass = texts.t('TARIFF_BYPASS_MONTHLY_LINE', '📈 {gb} ГБ в месяц на серверах для мобильного интернета')
     else:
-        bypass = texts.t('TARIFF_BYPASS_LINE', '{gb} ГБ на серверах обхода белых списков')
+        bypass = texts.t('TARIFF_BYPASS_LINE', '📈 {gb} ГБ на серверах для мобильного интернета')
     return [
-        texts.t('TARIFF_REGULAR_LINE', 'Безлимитный трафик на обычных серверах'),
         bypass.format(gb=tariff.traffic_limit_gb),
+        texts.t('TARIFF_REGULAR_LINE', 'На остальных серверах гигабайты не считаются'),
     ]
 
 
@@ -288,10 +303,11 @@ def format_tariffs_list_text(
     purchased_tariff_ids: set[int] | None = None,
     recommended_id: int | None = None,
 ) -> str:
-    """The tariffs side by side: one block each with the same facts and the price of a month.
+    """The tariffs side by side: one block each with the same facts; the price of a month is on the buttons.
 
     Each block shows the first line of the tariff's description (who it is
     for); the rest waits on the tariff's own screen (format_tariff_info_for_user).
+    The rule of the gigabytes comes after the list: the person came to pick a tariff.
     """
     language = getattr(db_user, 'language', None) or 'ru'
     texts = get_texts(language)
@@ -299,13 +315,14 @@ def format_tariffs_list_text(
         purchased_tariff_ids = set()
 
     lines = [screen_title('buy', texts.t('MAIN_MENU_BTN_BUY', 'Купить подписку'))]
+    note = []
     if any(tariff.traffic_limit_gb for tariff in tariffs):
-        lines += [
+        note = [
             '',
             texts.t(
                 'TARIFF_LIST_NOTE',
-                'Гигабайты считаются только на серверах обхода белых списков. '
-                'На обычных серверах безлимитный трафик.',
+                '<i>Гигабайты считаются только на серверах для мобильного интернета. '
+                'Когда они кончатся, VPN выключится целиком до 1-го числа.</i>',
             ),
         ]
 
@@ -325,7 +342,7 @@ def format_tariffs_list_text(
             if tagline and not tagline[1:2].isupper():
                 tagline = tagline[:1].lower() + tagline[1:]
             short.append(f'{head}: {html.escape(tagline)}' if tagline else head)
-        lines += ['', '\n'.join(short)]
+        lines += ['', '\n'.join(short), *note]
         if has_period_discounts:
             lines.append(texts.t('TARIFF_LIST_PERIOD_DISCOUNTS', '<i>На длинные сроки у вас скидка.</i>'))
         return '\n'.join(lines)
@@ -342,12 +359,10 @@ def format_tariffs_list_text(
         tagline = _tagline(tariff.description)
         if tagline:
             block.append(html.escape(tagline))
-        facts = _tariff_facts(texts, language, tariff)
-        price = _list_price(texts, language, tariff, db_user)
-        block.append(f'{facts} · {price}' if price else facts)
+        block.append(_tariff_facts(texts, language, tariff))
         blocks.append('\n'.join(block))
 
-    lines += ['', '<blockquote>' + '\n\n'.join(blocks) + '</blockquote>']
+    lines += ['', '\n\n'.join(blocks), *note]
     if has_period_discounts:
         lines.append(texts.t('TARIFF_LIST_PERIOD_DISCOUNTS', '<i>На длинные сроки у вас скидка.</i>'))
     return '\n'.join(lines)
@@ -387,8 +402,8 @@ def get_tariffs_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def _period_buttons(texts, language: str, offers: list[tuple[int, int, int]], callback) -> list:
-    """«3 месяца · 537 ₽ · −10%», one button per period, the best deal green.
+def _period_buttons(texts, language: str, offers: list[tuple[int, int, int]], callback, *, accent: bool = True) -> list:
+    """«3 месяца · 537 ₽ · −10%», one button per period, the best deal green (unless not *accent*).
 
     *offers* are (days, price, full price) by days: what the user pays and the
     price before any discount. The saving is counted against the full price of
@@ -407,7 +422,11 @@ def _period_buttons(texts, language: str, offers: list[tuple[int, int, int]], ca
         if savings[days] > 0:
             label += f' · −{savings[days]}%'
         rows.append(
-            [InlineKeyboardButton(text=label, callback_data=callback(days), style=STYLE_PAY if days == best else None)]
+            [
+                InlineKeyboardButton(
+                    text=label, callback_data=callback(days), style=STYLE_PAY if accent and days == best else None
+                )
+            ]
         )
     return rows
 
@@ -680,7 +699,7 @@ def format_tariff_info_for_user(
     lines = [title]
     if tagline:
         lines.append(html.escape(tagline))
-    facts = [_tariff_devices(texts, language, tariff.device_limit), *_tariff_servers_lines(texts, tariff)]
+    facts = [f'📱 {_tariff_devices(texts, language, tariff.device_limit)}', *_tariff_servers_lines(texts, tariff)]
     lines += ['', '<blockquote>' + '\n'.join(facts) + '</blockquote>']
     if rest:
         lines.append(f'<blockquote expandable>{html.escape(rest)}</blockquote>')
@@ -689,10 +708,7 @@ def format_tariff_info_for_user(
         discount = texts.t('TARIFF_YOUR_DISCOUNT', '🎁 <b>Ваша скидка: {percent}%</b>').format(percent=discount_percent)
         lines += ['', discount]
 
-    # A daily tariff has no periods to pick.
-    if not getattr(tariff, 'is_daily', False):
-        lines += ['', texts.t('TARIFF_PICK_PERIOD', 'Выберите срок:')]
-
+    # No «Выберите срок»: the periods with their prices are the buttons right below.
     return '\n'.join(lines)
 
 
@@ -2299,8 +2315,14 @@ def get_tariff_extend_keyboard(
     language: str,
     db_user: User | None = None,
     subscription_device_limit: int | None = None,
+    *,
+    switch_callback: str | None = None,
 ) -> InlineKeyboardMarkup:
-    """The renewal periods with their price and saving, the best deal green."""
+    """The renewal periods with their price and saving, the best deal green.
+
+    With *switch_callback* (the VPN is off: renewing will not turn it on) the green
+    button is «Сменить тариф» on top, and the periods stay plain.
+    """
     from app.services.pricing_engine import PricingEngine
 
     texts = get_texts(language)
@@ -2330,8 +2352,24 @@ def get_tariff_extend_keyboard(
         offers.append((period, price, base_price + devices_cost))
 
     buttons = (
-        _period_buttons(texts, language, offers, lambda days: f'tariff_extend:{tariff.id}:{days}') if offers else []
+        _period_buttons(
+            texts,
+            language,
+            offers,
+            lambda days: f'tariff_extend:{tariff.id}:{days}',
+            accent=switch_callback is None,
+        )
+        if offers
+        else []
     )
+    if switch_callback:
+        switch = icon_button(
+            'tariff',
+            texts.t('MAIN_MENU_BTN_CHANGE_TARIFF', 'Сменить тариф'),
+            callback_data=switch_callback,
+            style=STYLE_PAY,
+        )
+        buttons.insert(0, [switch])
     buttons.append([InlineKeyboardButton(text=texts.BACK, callback_data='menu_subscription')])
 
     return InlineKeyboardMarkup(inline_keyboard=buttons)
@@ -2435,6 +2473,32 @@ async def show_tariff_extend(
         discount_hint = '\n🎁 <i>Скидки зависят от выбранного периода</i>'
 
     actual_device_limit = subscription.device_limit or tariff.device_limit
+
+    # Renewing keeps the used gigabytes (they reset on schedule), so out of them the
+    # VPN stays off after paying: the screen says so in its title, before the payment,
+    # and the green button is the way that does turn it on.
+    if subscription.status == SubscriptionStatus.LIMITED.value:
+        from app.services.subscription_service import limited_until_date
+
+        texts = get_texts(db_user.language)
+        date = limited_until_date(texts, tariff, subscription)
+        if date:
+            note = texts.t('EXTEND_LIMITED_NOTE', 'Он включится {date} или сразу после смены тарифа.').format(date=date)
+        else:
+            note = texts.t('EXTEND_LIMITED_NOTE_NO_DATE', 'Он включится сразу после смены тарифа.')
+        await callback.message.edit_text(
+            texts.t('EXTEND_LIMITED_TITLE', '⚠️ <b>Продление не включит VPN</b>') + '\n' + note,
+            reply_markup=get_tariff_extend_keyboard(
+                tariff,
+                db_user.language,
+                db_user=db_user,
+                subscription_device_limit=actual_device_limit,
+                switch_callback='tariff_switch' if getattr(tariff, 'is_daily', False) else 'instant_switch',
+            ),
+            parse_mode='HTML',
+        )
+        await callback.answer()
+        return
 
     await callback.message.edit_text(
         f'🔄 <b>Продление подписки</b>{discount_hint}\n\n'
@@ -3611,42 +3675,43 @@ def format_instant_switch_list_text(
     current_tariff: Tariff,
     remaining_days: int,
     db_user: User | None = None,
+    *,
+    limited: bool = False,
 ) -> str:
-    """The tariffs the user can switch to: one block each, facts and the price of the switch.
+    """The tariffs the user can switch to: one block each, the name and its facts; the prices are on the buttons.
 
     The descriptions are left for the next screen (preview_instant_switch), so
-    the list can be compared at a glance.
+    the list can be compared at a glance. With the VPN off (*limited*) the
+    screen opens with the one thing that matters: these tariffs turn it on.
     """
     language = getattr(db_user, 'language', None) or 'ru'
     texts = get_texts(language)
-    lines = [
-        screen_title('tariff', texts.t('SUBSCRIPTION_BTN_TARIFF', 'Сменить тариф')),
-        '',
-        texts.t('INSTANT_SWITCH_CURRENT', 'Сейчас: <b>{tariff}</b>, осталось <b>{days}</b>').format(
-            tariff=html.escape(_tariff_icon_and_name(current_tariff)[1]),
-            days=format_days_declension(remaining_days, language),
-        ),
-        '',
+    lines = [screen_title('tariff', texts.t('SUBSCRIPTION_BTN_TARIFF', 'Сменить тариф'))]
+    if limited:
+        lines.append(texts.t('INSTANT_SWITCH_LIMITED_HINT', 'На этих тарифах VPN включится сразу.'))
+    else:
+        lines += [
+            '',
+            texts.t('INSTANT_SWITCH_CURRENT', 'Сейчас: <b>{tariff}</b>, осталось <b>{days}</b>').format(
+                tariff=html.escape(_tariff_icon_and_name(current_tariff)[1]),
+                days=format_days_declension(remaining_days, language),
+            ),
+        ]
+
+    blocks = [
+        f'<b>{html.escape(tariff.name)}</b>\n{_tariff_facts(texts, language, tariff)}'
+        for tariff in tariffs
+        if tariff.id != current_tariff.id
     ]
-
-    blocks = []
-    for tariff in tariffs:
-        if tariff.id == current_tariff.id:
-            continue
-        cost, is_upgrade = _calculate_instant_switch_cost(current_tariff, tariff, remaining_days, db_user)
-        if is_upgrade:
-            price = texts.t('INSTANT_SWITCH_EXTRA', 'доплата {amount}').format(amount=format_price_kopeks(cost))
-        else:
-            price = texts.t('INSTANT_SWITCH_FREE', 'без доплаты')
-        blocks.append(f'<b>{html.escape(tariff.name)}</b>\n{_tariff_facts(texts, language, tariff)} · <b>{price}</b>')
-
-    lines.append('<blockquote>' + '\n\n'.join(blocks) + '</blockquote>')
-    lines.append(
-        texts.t(
-            'INSTANT_SWITCH_HINT',
-            '<i>Оставшиеся дни переходят на новый тариф. Доплата нужна только за тариф дороже текущего.</i>',
-        )
-    )
+    lines += ['', '\n\n'.join(blocks)]
+    if not limited:
+        lines += [
+            '',
+            texts.t(
+                'INSTANT_SWITCH_HINT',
+                '<i>Оставшиеся дни переходят на новый тариф. Доплата нужна только за тариф дороже текущего.</i>',
+            ),
+        ]
     return '\n'.join(lines)
 
 
@@ -3685,45 +3750,121 @@ def get_instant_switch_confirm_keyboard(
     language: str,
     *,
     cost_kopeks: int | None = None,
+    vpn_off: bool = False,
 ) -> InlineKeyboardMarkup:
-    """Confirm the switch. The button names the price when there is one: «Перейти за 1002 ₽»."""
+    """Confirm the switch. The button names the price when there is one: «Перейти за 1002 ₽».
+
+    When the switch turns the VPN off (*vpn_off*), the button has no colour and a free one
+    names the outcome: «Всё равно перейти».
+    """
     texts = get_texts(language)
     if cost_kopeks:
         label = texts.t('INSTANT_SWITCH_CONFIRM_PAY', 'Перейти за {amount}').format(
             amount=format_price_kopeks(cost_kopeks)
         )
+    elif vpn_off:
+        label = texts.t('INSTANT_SWITCH_CONFIRM_ANYWAY', 'Всё равно перейти')
     else:
         label = texts.t('INSTANT_SWITCH_CONFIRM_FREE', 'Перейти на тариф')
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text=label, callback_data=f'instant_sw_confirm:{tariff_id}', style=STYLE_PAY)],
+            [
+                InlineKeyboardButton(
+                    text=label,
+                    callback_data=f'instant_sw_confirm:{tariff_id}',
+                    style=None if vpn_off else STYLE_PAY,
+                )
+            ],
             [InlineKeyboardButton(text=texts.BACK, callback_data='instant_switch')],
         ]
     )
 
 
+def _switch_turns_vpn_off(subscription, new_tariff: Tariff) -> bool:
+    """The switch keeps the used gigabytes, so past the new tariff's limit the VPN goes off."""
+    return bool(
+        subscription is not None
+        and new_tariff.traffic_limit_gb
+        and not settings.RESET_TRAFFIC_ON_TARIFF_SWITCH
+        and (subscription.traffic_used_gb or 0) >= new_tariff.traffic_limit_gb
+    )
+
+
 def _instant_switch_preview_text(
-    texts, language: str, new_tariff: Tariff, remaining_days: int, price_line: str
+    texts,
+    language: str,
+    new_tariff: Tariff,
+    remaining_days: int,
+    price_line: str,
+    *,
+    subscription=None,
+    paid: bool = False,
 ) -> str:
-    """What the switch gives and costs: the new tariff, its description, the days and the price."""
+    """What the switch gives and costs, one fact per line: devices, gigabytes, days, money.
+
+    With *subscription* the gigabytes line shows the used ones, which the switch
+    keeps. A loss goes right under the title: when they already exceed the new
+    limit, the VPN goes off. With the VPN off now, the line under the title says
+    the switch turns it on.
+    """
+    from app.handlers.menu import _gigabytes
+    from app.services.subscription_service import limited_until_suffix
+
     lines = [
-        texts.t('INSTANT_SWITCH_PREVIEW_TITLE', '📦 <b>Переход на тариф «{tariff}»</b>').format(
+        texts.t('INSTANT_SWITCH_PREVIEW_TITLE', '📦 <b>Переход на «{tariff}»</b>').format(
             tariff=html.escape(_tariff_icon_and_name(new_tariff)[1])
-        ),
-        '',
-        _tariff_facts(texts, language, new_tariff),
+        )
     ]
-    if new_tariff.description:
-        lines.append(f'<blockquote expandable>{html.escape(new_tariff.description)}</blockquote>')
-    lines += [
-        '',
-        texts.t('INSTANT_SWITCH_PREVIEW_DAYS', '🗓 Остаток <b>{days}</b> переходит на новый тариф').format(
-            days=format_days_declension(remaining_days, language)
-        ),
-        price_line,
-    ]
-    if settings.RESET_TRAFFIC_ON_TARIFF_SWITCH and new_tariff.traffic_limit_gb:
+    limit = new_tariff.traffic_limit_gb
+    used = (subscription.traffic_used_gb or 0) if subscription is not None else 0
+    vpn_off = _switch_turns_vpn_off(subscription, new_tariff)
+    if vpn_off:
+        lines += [
+            '',
+            texts.t(
+                'INSTANT_SWITCH_OVER_LIMIT',
+                '⚠️ <b>После перехода VPN выключится{until}</b>\n'
+                'Вы уже потратили {used} ГБ для мобильного интернета, а на этом тарифе их {limit}.',
+            ).format(
+                until=limited_until_suffix(texts, new_tariff, subscription),
+                used=_gigabytes(used, language),
+                limit=limit,
+            ),
+        ]
+    elif subscription is not None and subscription.status == SubscriptionStatus.LIMITED.value:
+        if paid:
+            lines.append(texts.t('INSTANT_SWITCH_LIMITED_ON', 'VPN включится сразу после оплаты.'))
+        else:
+            lines.append(texts.t('INSTANT_SWITCH_LIMITED_ON_FREE', 'VPN включится сразу после перехода.'))
+
+    facts = [f'📱 {_tariff_devices(texts, language, new_tariff.device_limit)}']
+    if not limit:
+        facts.append(texts.t('INSTANT_SWITCH_NO_LIMIT', '📈 Без лимита'))
+    elif subscription is not None and not vpn_off and not settings.RESET_TRAFFIC_ON_TARIFF_SWITCH:
+        # Shows that the switch does not reset the used gigabytes.
+        facts.append(
+            texts.t('INSTANT_SWITCH_TRAFFIC_KEPT', '📈 Потрачено {used} из {limit} ГБ').format(
+                used=_gigabytes(used, language), limit=limit
+            )
+        )
+    elif _resets_monthly(new_tariff):
+        facts.append(texts.t('INSTANT_SWITCH_LIMIT_MONTHLY', '📈 {limit} ГБ в месяц').format(limit=limit))
+    else:
+        facts.append(texts.t('INSTANT_SWITCH_LIMIT', '📈 {limit} ГБ').format(limit=limit))
+    if not vpn_off:
+        # ru and en name no number («оставшиеся дни»); the other locales still have {days}.
+        facts.append(
+            texts.t('INSTANT_SWITCH_PREVIEW_DAYS', '🗓 Оставшиеся дни перейдут на новый тариф').format(
+                days=format_days_declension(remaining_days, language)
+            )
+        )
+    facts.append(price_line)
+    lines += ['', '\n'.join(facts)]
+
+    if settings.RESET_TRAFFIC_ON_TARIFF_SWITCH and limit:
         lines += ['', texts.t('INSTANT_SWITCH_TRAFFIC_RESET', '<i>Счётчик трафика начнётся с нуля.</i>')]
+    if new_tariff.description:
+        lines += ['', f'<blockquote expandable>{html.escape(new_tariff.description)}</blockquote>']
     return '\n'.join(lines)
 
 
@@ -3789,6 +3930,15 @@ async def show_instant_switch_list(
     else:
         available_tariffs = [t for t in tariffs if t.id != current_tariff.id]
 
+    # Out of mobile gigabytes: only a tariff whose limit is above the used ones (or no limit)
+    # turns the VPN back on now, since switching does not reset the used gigabytes.
+    is_limited = subscription.status == SubscriptionStatus.LIMITED.value
+    if is_limited:
+        await SubscriptionService().sync_subscription_usage(db, subscription)
+        # LIMITED means the current limit is spent, even if the bot's copy of the counter lags behind.
+        spent = max(subscription.traffic_used_gb or 0, current_tariff.traffic_limit_gb or 0)
+        available_tariffs = [t for t in available_tariffs if not t.traffic_limit_gb or t.traffic_limit_gb > spent]
+
     if not available_tariffs:
         await callback.message.edit_text(
             screen_title('tariff', texts.t('SUBSCRIPTION_BTN_TARIFF', 'Сменить тариф'))
@@ -3803,7 +3953,9 @@ async def show_instant_switch_list(
         return
 
     # Формируем текст со списком тарифов
-    switch_text = format_instant_switch_list_text(available_tariffs, current_tariff, remaining_days, db_user)
+    switch_text = format_instant_switch_list_text(
+        available_tariffs, current_tariff, remaining_days, db_user, limited=is_limited
+    )
 
     await callback.message.edit_text(
         switch_text,
@@ -3856,6 +4008,9 @@ async def preview_instant_switch(
 
     if not remaining_days and subscription.end_date:
         remaining_days = max(0, (subscription.end_date - datetime.now(UTC)).days)
+
+    # The warning «VPN выключится» depends on the used gigabytes: take them from the panel, not the bot's last copy.
+    await SubscriptionService().sync_subscription_usage(db, subscription)
 
     # Рассчитываем стоимость переключения
     upgrade_cost, is_upgrade = _calculate_instant_switch_cost(current_tariff, new_tariff, remaining_days, db_user)
@@ -3941,12 +4096,23 @@ async def preview_instant_switch(
         # Upgrade - нужна доплата
         if balance_covers_price(user_balance, upgrade_cost):
             price_line = texts.t(
-                'INSTANT_SWITCH_PREVIEW_PAY', '💰 Доплата <b>{amount}</b> с баланса, останется <b>{left}</b>'
+                'INSTANT_SWITCH_PREVIEW_PAY', '💰 Доплата с баланса, останется {left}'
             ).format(amount=format_price_kopeks(upgrade_cost), left=format_price_kopeks(user_balance - upgrade_cost))
             await callback.message.edit_text(
-                _instant_switch_preview_text(texts, db_user.language, new_tariff, remaining_days, price_line),
+                _instant_switch_preview_text(
+                    texts,
+                    db_user.language,
+                    new_tariff,
+                    remaining_days,
+                    price_line,
+                    subscription=subscription,
+                    paid=True,
+                ),
                 reply_markup=get_instant_switch_confirm_keyboard(
-                    tariff_id, db_user.language, cost_kopeks=upgrade_cost
+                    tariff_id,
+                    db_user.language,
+                    cost_kopeks=upgrade_cost,
+                    vpn_off=_switch_turns_vpn_off(subscription, new_tariff),
                 ),
                 parse_mode='HTML',
             )
@@ -3970,8 +4136,12 @@ async def preview_instant_switch(
         # Downgrade или тот же уровень - бесплатно
         price_line = texts.t('INSTANT_SWITCH_PREVIEW_FREE', '💰 Без доплаты')
         await callback.message.edit_text(
-            _instant_switch_preview_text(texts, db_user.language, new_tariff, remaining_days, price_line),
-            reply_markup=get_instant_switch_confirm_keyboard(tariff_id, db_user.language),
+            _instant_switch_preview_text(
+                texts, db_user.language, new_tariff, remaining_days, price_line, subscription=subscription
+            ),
+            reply_markup=get_instant_switch_confirm_keyboard(
+                tariff_id, db_user.language, vpn_off=_switch_turns_vpn_off(subscription, new_tariff)
+            ),
             parse_mode='HTML',
         )
 
@@ -4100,6 +4270,16 @@ async def confirm_instant_switch(
         if settings.RESET_TRAFFIC_ON_TARIFF_SWITCH:
             subscription.traffic_used_gb = 0.0
 
+        # Out of gigabytes (LIMITED) and the new tariff leaves room above what is used:
+        # the VPN comes back now. The panel is enabled explicitly further down, since
+        # a new limit alone may not lift LIMITED there (as with bought traffic, traffic.py).
+        new_limit = new_tariff.traffic_limit_gb or 0
+        lift_limited = subscription.status == SubscriptionStatus.LIMITED.value and (
+            not new_limit or (subscription.traffic_used_gb or 0) < new_limit
+        )
+        if lift_limited:
+            await reactivate_subscription(db, subscription, commit=False)
+
         if is_new_daily:
             # Для суточного тарифа - сбрасываем на 1 день и настраиваем суточные параметры
             # Apply group + promo-offer discounts via PricingEngine (single source of truth)
@@ -4194,6 +4374,9 @@ async def confirm_instant_switch(
                     )
             except Exception as e:
                 logger.error('Ошибка сброса устройств при переключении тарифа', error=e)
+
+        if lift_limited and _reset_uuid_instant:
+            await SubscriptionService().enable_remnawave_user(_reset_uuid_instant)
 
         # Создаем транзакцию если была оплата
         if is_upgrade and upgrade_cost > 0:

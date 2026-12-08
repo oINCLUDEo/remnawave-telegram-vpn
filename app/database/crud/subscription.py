@@ -543,6 +543,11 @@ async def extend_subscription(
     # Включает переход из классического режима (tariff_id=None) в тарифный
     is_tariff_change = tariff_id is not None and (subscription.tariff_id is None or tariff_id != subscription.tariff_id)
 
+    # Out of mobile gigabytes before the renewal: what the gigabytes were, to tell below whether they came back.
+    was_limited = subscription.status == SubscriptionStatus.LIMITED.value
+    limit_before = subscription.traffic_limit_gb or 0
+    used_before = subscription.traffic_used_gb or 0
+
     # Определяем, была ли подписка истёкшей ДО продления (статус меняется ниже)
     was_expired = subscription.status in (
         SubscriptionStatus.EXPIRED.value,
@@ -756,6 +761,19 @@ async def extend_subscription(
                 old_limit=old_limit,
                 fixed_limit=fixed_limit,
             )
+
+    # A renewal adds days, not gigabytes. When they were spent and still are (no reset, no
+    # bigger limit), the subscription stays LIMITED: paid, with the VPN off until the reset,
+    # so the bot keeps saying «VPN выключен» instead of «Активна» and «Подключиться».
+    if (
+        was_limited
+        and days > 0
+        and not is_tariff_change
+        and 0 < (subscription.traffic_limit_gb or 0) <= limit_before
+        and (subscription.traffic_used_gb or 0) >= used_before
+    ):
+        subscription.status = SubscriptionStatus.LIMITED.value
+        logger.info('🔄 Гигабайты не вернулись: подписка продлена и остаётся LIMITED', subscription_id=subscription.id)
 
     subscription.updated_at = current_time
 

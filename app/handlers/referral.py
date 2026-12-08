@@ -37,13 +37,16 @@ def _referral_share_text(texts) -> str:
     if settings.REFERRAL_FIRST_TOPUP_BONUS_KOPEKS > 0:
         return texts.t(
             'REFERRAL_SHARE_TEXT_BONUS',
-            'Пользуюсь Ulya VPN: работает, даже когда мобильный интернет режут белыми списками. '
-            'Можно попробовать бесплатно, а по моей ссылке тебе ещё {bonus} на баланс при первом пополнении.',
-        ).format(bonus=texts.format_price(settings.REFERRAL_FIRST_TOPUP_BONUS_KOPEKS))
+            'Пользуюсь Ulya VPN, у них есть отдельные серверы для мобильного интернета. '
+            'Можно попробовать бесплатно, а по моей ссылке при первом пополнении от {min} тебе добавят ещё {bonus}.',
+        ).format(
+            bonus=texts.format_price(settings.REFERRAL_FIRST_TOPUP_BONUS_KOPEKS),
+            # The bonus comes only with a top-up from this amount (referral_service), so the invite names it.
+            min=texts.format_price(settings.REFERRAL_MINIMUM_TOPUP_KOPEKS),
+        )
     return texts.t(
         'REFERRAL_SHARE_TEXT',
-        'Пользуюсь Ulya VPN: работает, даже когда мобильный интернет режут белыми списками. '
-        'Можно попробовать бесплатно.',
+        'Пользуюсь Ulya VPN, у них есть отдельные серверы для мобильного интернета. Можно попробовать бесплатно.',
     )
 
 

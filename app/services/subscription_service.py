@@ -62,6 +62,44 @@ def get_traffic_reset_strategy(tariff=None):
     return getattr(TrafficLimitStrategy, mapped_strategy)
 
 
+def next_traffic_reset_at(tariff=None, now: datetime | None = None) -> datetime | None:
+    """When the panel next resets the used gigabytes, for the modes whose date the bot knows.
+
+    MONTH resets on the 1st, DAY at midnight. WEEK, MONTH_ROLLING and NO_RESET
+    depend on the panel, so the texts go without a date.
+    """
+    mode = (getattr(tariff, 'traffic_reset_mode', None) or settings.DEFAULT_TRAFFIC_RESET_STRATEGY or '').upper()
+    now = now or datetime.now(UTC)
+    if mode == 'MONTH':
+        return datetime(now.year + (now.month == 12), now.month % 12 + 1, 1, tzinfo=UTC)
+    if mode == 'DAY':
+        return datetime(now.year, now.month, now.day, tzinfo=UTC) + timedelta(days=1)
+    return None
+
+
+def limited_until_date(texts, tariff, subscription) -> str:
+    """«1 января»: when the mobile gigabytes come back and the VPN turns on, or '' when the date is unknown.
+
+    No date on a trial or when the subscription ends before the reset: the VPN
+    would not come back on that date anyway.
+    """
+    from app.utils.formatters import format_human_date
+
+    if getattr(subscription, 'is_trial', False):
+        return ''
+    reset_at = next_traffic_reset_at(tariff)
+    end_date = getattr(subscription, 'end_date', None)
+    if reset_at is None or (end_date is not None and end_date < reset_at):
+        return ''
+    return format_human_date(reset_at, texts.language)
+
+
+def limited_until_suffix(texts, tariff, subscription) -> str:
+    """« до 1 января» for «VPN выключен{until}», or '' when the date is unknown."""
+    date = limited_until_date(texts, tariff, subscription)
+    return texts.t('LIMITED_UNTIL', ' до {date}').format(date=date) if date else ''
+
+
 @dataclass
 class PropagateSquadsResult:
     """Результат применения скводов тарифа к подпискам."""
@@ -470,8 +508,15 @@ class SubscriptionService:
             current_time = datetime.now(UTC)
             # Определяем актуальный статус для отправки в RemnaWave
             # НЕ меняем статус подписки здесь - это задача scheduled job
+            # LIMITED is a paid subscription out of gigabytes: the panel keeps the VPN off itself
+            # and turns it back on at the reset, while DISABLED would outlive the reset.
             is_actually_active = (
-                subscription.status in (SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIAL.value)
+                subscription.status
+                in (
+                    SubscriptionStatus.ACTIVE.value,
+                    SubscriptionStatus.TRIAL.value,
+                    SubscriptionStatus.LIMITED.value,
+                )
                 and subscription.end_date > current_time
             )
 

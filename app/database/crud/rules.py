@@ -70,23 +70,10 @@ async def get_current_rules_content(db: AsyncSession, language: str = 'ru') -> s
 
     if rules:
         return rules.content
-    return """
-🔒 <b>Правила использования сервиса</b>
+    # No rules set in the admin panel: the locale's RULES_TEXT_DEFAULT, the text the owner approved.
+    from app.localization.texts import _get_default_rules
 
-1. Сервис предоставляется "как есть" без каких-либо гарантий.
-
-2. Запрещается использование сервиса для незаконных действий.
-
-3. Администрация оставляет за собой право заблокировать доступ пользователя при нарушении правил.
-
-4. Возврат средств осуществляется в соответствии с политикой возврата.
-
-5. Пользователь несет полную ответственность за безопасность своего аккаунта.
-
-6. При возникновении вопросов обращайтесь в техническую поддержку.
-
-Используя сервис, вы соглашаетесь с данными правилами.
-"""
+    return _get_default_rules(language)
 
 
 async def get_all_rules_versions(db: AsyncSession, language: str = 'ru', limit: int = 10) -> list[ServiceRule]:

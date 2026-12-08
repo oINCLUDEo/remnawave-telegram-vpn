@@ -136,6 +136,13 @@ def _support_button(texts, label: str | None = None, *, style: str | None = None
     return icon_button('support', label, callback_data='menu_support', style=style)
 
 
+def ios_happ_guide_button(texts) -> InlineKeyboardButton | None:
+    """ "На iPhone нет Happ?": the region-change gif support used to send by hand, when it is set."""
+    if not settings.IOS_HAPP_GUIDE_MEDIA:
+        return None
+    return icon_button('apple', texts.t('IOS_HAPP_GUIDE_BUTTON', 'На iPhone нет Happ?'), callback_data='ios_happ_guide')
+
+
 def write_support_button(texts, *, style: str | None = None) -> InlineKeyboardButton:
     """ "Написать в поддержку": the same button in a message that asks the person to write to us."""
     return _support_button(texts, texts.t('SUPPORT_WRITE_BUTTON', 'Написать в поддержку'), style=style)
@@ -177,9 +184,7 @@ def build_main_menu_keyboard(
     is_admin: bool = False,
     is_moderator: bool = False,
     custom_buttons: list[InlineKeyboardButton] | None = None,
-    trial_days: int | None = None,
 ) -> InlineKeyboardMarkup:
-    """*trial_days* is the real trial length (``get_trial_params``): the trial button names it."""
     texts = get_texts(language)
     state = resolve_menu_state(subscription)
 
@@ -211,14 +216,8 @@ def build_main_menu_keyboard(
 
     if state == MenuState.NEW:
         if is_trial_available(subscription, has_had_paid_subscription=has_had_paid_subscription, auth_type=auth_type):
-            if trial_days:
-                from app.utils.formatters import format_days_declension
-
-                trial_label = t('POST_REGISTRATION_TRIAL_DAYS_BUTTON', 'Попробовать {days} бесплатно').format(
-                    days=format_days_declension(trial_days, texts.language)
-                )
-            else:
-                trial_label = t('MAIN_MENU_BTN_TRIAL', 'Попробовать бесплатно')
+            # The days are in the card's title above; with them the label would not fit a phone.
+            trial_label = t('MAIN_MENU_BTN_TRIAL', 'Попробовать бесплатно')
             rows.append([icon_button('trial', trial_label, callback_data='menu_trial', style=STYLE_PAY)])
             # Next to the free trial the button is for looking, not for buying yet.
             rows.append(
@@ -237,7 +236,7 @@ def build_main_menu_keyboard(
         rows.append(
             [
                 icon_button(
-                    'buy',
+                    'tariff',
                     t('MAIN_MENU_BTN_CHOOSE_TARIFF', 'Выбрать тариф'),
                     callback_data='menu_buy',
                     style=STYLE_PAY,
@@ -246,6 +245,23 @@ def build_main_menu_keyboard(
         )
         if getattr(subscription, 'is_active', False):
             rows.append([connect_button(texts, subscription)])
+        rows.append([my_subscription])
+
+    elif (getattr(subscription, 'actual_status', '') or '').lower() == 'limited':  # MenuState.RENEW
+        # Out of mobile gigabytes: renewing does not bring them back before the reset,
+        # a tariff with a bigger limit does.
+        tariff = _loaded_tariff(subscription)
+        switch_callback = 'tariff_switch' if getattr(tariff, 'is_daily', False) else 'instant_switch'
+        rows.append(
+            [
+                icon_button(
+                    'tariff',
+                    t('MAIN_MENU_BTN_CHANGE_TARIFF', 'Сменить тариф'),
+                    callback_data=switch_callback,
+                    style=STYLE_PAY,
+                )
+            ]
+        )
         rows.append([my_subscription])
 
     else:  # MenuState.RENEW
