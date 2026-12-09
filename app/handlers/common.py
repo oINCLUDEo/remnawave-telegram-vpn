@@ -5,6 +5,7 @@ from aiogram.fsm.context import FSMContext
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.models import User
+from app.handlers.text_intents import SEND_CALLBACK, handle_text_message, send_text_to_support
 from app.keyboards.inline import get_back_keyboard
 from app.localization.texts import get_rules, get_texts
 
@@ -80,21 +81,6 @@ async def handle_cancel(callback: types.CallbackQuery, state: FSMContext, db_use
     await callback.answer()
 
 
-async def handle_unknown_message(
-    message: types.Message,
-    db_user: User | None = None,
-):
-    texts = get_texts(db_user.language if db_user else 'ru')
-
-    await message.answer(
-        texts.t(
-            'UNKNOWN_COMMAND_MESSAGE',
-            '❓ Не понимаю эту команду. Используйте кнопки меню.',
-        ),
-        reply_markup=get_back_keyboard(db_user.language if db_user else 'ru'),
-    )
-
-
 async def show_rules(callback: types.CallbackQuery, db_user: User, db: AsyncSession):
     get_texts(db_user.language)
 
@@ -116,14 +102,17 @@ def register_handlers(dp: Dispatcher):
     dp.callback_query.register(handle_current_page, F.data == 'current_page')
 
     dp.callback_query.register(handle_cancel, F.data.in_(['cancel', 'subscription_cancel']))
+    dp.callback_query.register(send_text_to_support, F.data == SEND_CALLBACK)
 
-    # Самый последний: ловим любые неизвестные текстовые сообщения
+    # Самый последний: текст вне шагов ввода («продлить», «не работает») отвечаем по теме.
     # Исключаем специальные сервисные события (например, успешные платежи),
     # чтобы их обработка не прерывалась общим хендлером неизвестных сообщений
     dp.message.register(
-        handle_unknown_message,
+        handle_text_message,
         StateFilter(None),
         F.successful_payment.is_(None),
         F.text.is_not(None),
         ~F.text.startswith('/'),
     )
+    # Скриншот вне шагов ввода: бот молчал, теперь предлагает отправить его в поддержку.
+    dp.message.register(handle_text_message, StateFilter(None), F.photo)

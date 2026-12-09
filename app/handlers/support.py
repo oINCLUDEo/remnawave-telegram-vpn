@@ -18,9 +18,10 @@ logger = structlog.get_logger(__name__)
 _ios_guide_file_id: str | None = None
 
 
-async def show_support_info(callback: types.CallbackQuery, db_user: User):
-    texts = get_texts(db_user.language)
-    support_info = SupportSettingsService.get_support_info_text(db_user.language)
+def support_screen(language: str) -> tuple[str, types.InlineKeyboardMarkup]:
+    """The «Поддержка» screen; also the answer when the person types «поддержка»."""
+    texts = get_texts(language)
+    support_info = SupportSettingsService.get_support_info_text(language)
     site = settings.get_cabinet_home_url()
     if site and settings.is_support_tickets_enabled():
         # A way to reach us when Telegram does not open: tickets on the web cabinet.
@@ -28,10 +29,15 @@ async def show_support_info(callback: types.CallbackQuery, db_user: User):
         support_info += '\n\n' + texts.t(
             'SUPPORT_NO_TELEGRAM', 'Если Telegram не открывается, пишите нам на сайте {site}'
         ).format(site=link)
+    return support_info, get_support_keyboard(language)
+
+
+async def show_support_info(callback: types.CallbackQuery, db_user: User):
+    support_info, keyboard = support_screen(db_user.language)
     await edit_or_answer_photo(
         callback=callback,
         caption=support_info,
-        keyboard=get_support_keyboard(db_user.language),
+        keyboard=keyboard,
         parse_mode='HTML',
     )
     await callback.answer()
