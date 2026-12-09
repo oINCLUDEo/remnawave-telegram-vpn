@@ -177,7 +177,11 @@ async def _free_trial_days(db: AsyncSession) -> int | None:
 
 
 def _invite_card(texts, link: str, days: int | None) -> types.InlineQueryResultArticle:
-    """The invite a friend gets as a card: why Ulya, the trial and the bonus as facts, a button into the bot."""
+    """The invite a friend gets as a card: what it gives first, then the trial and the bonus, a button into the bot.
+
+    It goes out from the sender's name, so it does not speak for them («пользуюсь»):
+    the sender's name over the message is the friend's reason to trust it.
+    """
     from app.utils.formatters import format_days_declension
 
     period = format_days_declension(days, texts.language) if days else ''
@@ -186,24 +190,27 @@ def _invite_card(texts, link: str, days: int | None) -> types.InlineQueryResultA
 
     facts = []
     if days:
-        facts.append(texts.t('REFERRAL_CARD_TRIAL', '🎁 {days} бесплатно, карта не нужна').format(days=period))
+        facts.append(texts.t('REFERRAL_CARD_TRIAL', '✓ {days} бесплатно, без привязки карты').format(days=period))
     if bonus_text:
         # The bonus comes only with a first top-up from this amount (referral_service).
         facts.append(
-            texts.t('REFERRAL_CARD_BONUS', '💰 За первое пополнение от {min} по моей ссылке добавят ещё {bonus}').format(
-                min=texts.format_price(settings.REFERRAL_MINIMUM_TOPUP_KOPEKS), bonus=bonus_text
-            )
+            texts.t(
+                'REFERRAL_CARD_BONUS', '✓ Если понравится, за первое пополнение от {min} добавят ещё {bonus}'
+            ).format(min=texts.format_price(settings.REFERRAL_MINIMUM_TOPUP_KOPEKS), bonus=bonus_text)
         )
-    text = texts.t('REFERRAL_CARD_TEXT', 'Пользуюсь Ulya VPN: у них есть отдельные серверы для мобильного интернета.')
+    text = texts.t(
+        'REFERRAL_CARD_TEXT',
+        '<b>Телефон вне дома работает как дома</b>\nУ Ulya VPN есть отдельные серверы для мобильного интернета.',
+    )
     if facts:
         text += '\n\n' + '\n'.join(facts)
 
     if days and bonus_text:
-        description = texts.t('REFERRAL_CARD_DESCRIPTION', '{days} бесплатно и {bonus} к первому пополнению')
+        description = texts.t('REFERRAL_CARD_DESCRIPTION', 'Другу {days} бесплатно и {bonus} к первому пополнению')
     elif days:
-        description = texts.t('REFERRAL_CARD_DESCRIPTION_TRIAL', '{days} бесплатно')
+        description = texts.t('REFERRAL_CARD_DESCRIPTION_TRIAL', 'Другу {days} бесплатно')
     elif bonus_text:
-        description = texts.t('REFERRAL_CARD_DESCRIPTION_BONUS', '{bonus} к первому пополнению')
+        description = texts.t('REFERRAL_CARD_DESCRIPTION_BONUS', 'Другу {bonus} к первому пополнению')
     else:
         description = ''
 
