@@ -90,6 +90,10 @@ def _pressed(markup, data: str | None) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _last_shown_at(message: Message) -> datetime:
+    return datetime.fromtimestamp(message.edit_date, UTC) if message.edit_date else message.date
+
+
 def _kind(message: Message) -> str:
     first = ((message.text or message.caption or '').strip().splitlines() or [''])[0]
     # shortcut: a push is named by its first line, so editing that line renames it; tag the sends if that hurts.
@@ -158,7 +162,8 @@ async def _finish(event: Update, data: dict[str, Any], current: Trace) -> None:
         repeat = previous[3] + 1 if same and current.at - previous[2] <= _REPEAT else 0
         _last_press[tg_id] = (key, current.trigger, current.at, repeat)
         # Older messages come as InaccessibleMessage without a date: they are stale by definition.
-        stale = not isinstance(message, Message) or current.at - (message.edit_date or message.date) > _STALE
+        # aiogram gives date as a datetime but edit_date as unix seconds.
+        stale = not isinstance(message, Message) or current.at - _last_shown_at(message) > _STALE
         dwell = int((current.at - current.shown_at).total_seconds() * 1000) if current.shown_at else None
         track(
             'button_clicked',
