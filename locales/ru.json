@@ -1883,7 +1883,7 @@
   "MAIN_MENU_TARIFF": "{icon} Тариф «{name}»",
   "MAIN_MENU_TRAFFIC_BYPASS": "📈 Мобильный интернет: потрачено {used} из {limit} ГБ",
   "MAIN_MENU_TRAFFIC": "📈 Трафик: {used} из {limit} ГБ",
-  "MAIN_MENU_TRIAL_HINT": "🎁 <b>{days} бесплатно, карта не нужна</b>",
+  "MAIN_MENU_TRIAL_HINT": "🎁 <b>Сначала проверьте VPN, потом платите</b>",
   "MAIN_MENU_BTN_CHOOSE_TARIFF": "Выбрать тариф",
   "SUB_STATUS_TRIAL_EXPIRED": "🚫 <b>Бесплатная подписка закончилась {end_date}</b>",
   "TRIAL_STARTED_TITLE": "{icon} <b>Бесплатно до {end_date}</b>",

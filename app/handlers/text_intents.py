@@ -351,7 +351,7 @@ async def _trial(ctx: _Ctx) -> _Reply:
         buy = icon_button('buy', ctx.t('MAIN_MENU_BTN_BUY', 'Купить подписку'), callback_data='menu_buy')
         return _Reply(await ctx.card(), connect_button(ctx.texts, ctx.sub), buy)
     tariffs = icon_button('buy', ctx.t('MAIN_MENU_BTN_TARIFFS', 'Тарифы и цены'), callback_data='menu_buy')
-    return _Reply(ctx.t('TEXT_INTENT_TRIAL_USED', '🎁 <b>Бесплатные дни уже были</b>'), tariffs, ctx.home())
+    return _Reply(ctx.t('TEXT_INTENT_TRIAL_USED', '🎁 <b>Бесплатные дни уже были использованы</b>'), tariffs, ctx.home())
 
 
 async def _balance(ctx: _Ctx) -> _Reply:
@@ -382,7 +382,7 @@ async def _refund(ctx: _Ctx) -> _Reply | None:
 
 
 async def _thanks(ctx: _Ctx) -> _Reply:
-    return _Reply(ctx.t('TEXT_INTENT_THANKS', 'Рады помочь! Если что-то понадобится, пишите.'), ctx.home())
+    return _Reply(ctx.t('TEXT_INTENT_THANKS', 'Рады помочь! Если возникнут вопросы, вы всегда можете обратиться к нам.'), ctx.home())
 
 
 _REPLIES = {

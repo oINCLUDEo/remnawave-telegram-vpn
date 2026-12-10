@@ -1090,7 +1090,7 @@ def _get_subscription_status(
     ):
         # A new person: the free days and that no card is asked first, what
         # Ulya gives second, and what it costs after the trial last.
-        no_subscription = texts.t('MAIN_MENU_TRIAL_HINT', '🎁 <b>{days} бесплатно, карта не нужна</b>').format(
+        no_subscription = texts.t('MAIN_MENU_TRIAL_HINT', '🎁 <b>Сначала проверьте VPN, потом платите</b>').format(
             days=format_days_declension(trial_days or settings.TRIAL_DURATION_DAYS, texts.language)
         )
         new_user_lines.append(texts.t('SUB_STATUS_NEW_USER', 'VPN работает даже при белых списках.'))

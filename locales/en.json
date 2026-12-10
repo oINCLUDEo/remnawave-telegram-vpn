@@ -1862,7 +1862,7 @@
   "MAIN_MENU_TARIFF": "{icon} {name} plan",
   "MAIN_MENU_TRAFFIC_BYPASS": "📈 Mobile data: {used} of {limit} GB used",
   "MAIN_MENU_TRAFFIC": "📈 Traffic: {used} of {limit} GB",
-  "MAIN_MENU_TRIAL_HINT": "🎁 <b>{days} free, no card needed</b>",
+  "MAIN_MENU_TRIAL_HINT": "🎁 <b>Check the VPN first, pay later</b>",
   "MAIN_MENU_BTN_CHOOSE_TARIFF": "Choose a plan",
   "SUB_STATUS_TRIAL_EXPIRED": "🚫 <b>Free trial ended on {end_date}</b>",
   "TRIAL_STARTED_TITLE": "{icon} <b>Free until {end_date}</b>",

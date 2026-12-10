@@ -190,7 +190,7 @@ def _invite_card(texts, link: str, days: int | None) -> types.InlineQueryResultA
 
     facts = []
     if days:
-        facts.append(texts.t('REFERRAL_CARD_TRIAL', '✓ {days} бесплатно, без привязки карты').format(days=period))
+        facts.append(texts.t('REFERRAL_CARD_TRIAL', '✓ {days} бесплатно, чтобы проверить VPN на своём операторе').format(days=period))
     if bonus_text:
         # The bonus comes only with a first top-up from this amount (referral_service).
         facts.append(
