@@ -245,13 +245,14 @@ class AnalyticsRequestMiddleware(BaseRequestMiddleware):
     """Every message the bot sends or edits in a private chat is a screen shown, or a push if nobody asked."""
 
     async def __call__(self, make_request, bot, method):
-        response = await make_request(bot, method)
+        # The chain returns the method's result itself (a Message), not a Response, whatever the type hint says.
+        result = await make_request(bot, method)
         if settings.ANALYTICS_ENABLED and isinstance(method, _SCREEN_METHODS):
             try:
-                _shown_screen(method, response.result)
+                _shown_screen(method, result)
             except Exception as error:
                 logger.warning('Аналитика: не записали показ экрана', error=error)
-        return response
+        return result
 
 
 def _shown_screen(method, message) -> None:
