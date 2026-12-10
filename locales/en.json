@@ -1589,7 +1589,7 @@
   "YOUR_BALANCE": "Your balance",
   "UNBLOCK": "✅ Unblock",
   "UNKNOWN_CALLBACK_ALERT": "❓ Unknown action. Please try again.",
-  "UNKNOWN_COMMAND_MESSAGE": "Not quite sure what you need. Pick something in the menu or write to us, and we'll answer.",
+  "UNKNOWN_COMMAND_MESSAGE": "We didn't quite get what you need. Pick a section in the menu or tell us more, and we'll answer in this chat.",
   "USER_BLOCKED_FOREVER": "You are blocked from contacting support.",
   "USER_BLOCKED_UNTIL": "You are blocked until {time}",
   "USER_NOT_FOUND": "❌ User not found",

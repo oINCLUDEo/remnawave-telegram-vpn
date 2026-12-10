@@ -227,7 +227,7 @@ async def _problem(ctx: _Ctx) -> _Reply:
         return await _blocked(ctx)
     hint = ctx.hint(
         'TEXT_INTENT_PROBLEM_HINT',
-        'Напишите нам, что не открывается, на каком устройстве и с каким оператором. Поможем разобраться.',
+        'Напишите нам, что не открывается, на каком устройстве и с каким оператором, а мы поможем разобраться.',
     )
     return _Reply(await ctx.card(), ctx.support(), ctx.home(), hint=hint)
 
@@ -247,8 +247,8 @@ async def _payment(ctx: _Ctx) -> _Reply:
         text = ctx.t('TEXT_INTENT_BALANCE', '💰 <b>На балансе {balance}</b>').format(balance=ctx.price(balance))
     hint = ctx.hint(
         'TEXT_INTENT_PAYMENT_HINT',
-        'Обычно деньги приходят сразу после оплаты. Если их до сих пор нет, напишите нам и приложите чек. '
-        'Найдём ваш платёж и зачислим его на баланс.',
+        'Обычно деньги приходят сразу после оплаты. Если их до сих пор нет, напишите нам и приложите чек, '
+        'а мы найдём ваш платёж и зачислим его на баланс.',
     )
     balance_button = icon_button(
         'balance',
@@ -292,7 +292,7 @@ async def _price(ctx: _Ctx) -> _Reply:
     if not trial_days:
         return _Reply(lines[0], tariffs, ctx.home())
     lines.append(
-        ctx.t('TEXT_INTENT_PRICE_TRIAL', '{days} можно попробовать бесплатно, без привязки карты.').format(
+        ctx.t('TEXT_INTENT_PRICE_TRIAL', 'Первые {days} бесплатно.').format(
             days=format_days_declension(trial_days, ctx.user.language)
         )
     )
@@ -366,7 +366,7 @@ async def _referral(ctx: _Ctx) -> _Reply | None:
     if not settings.is_referral_program_enabled():
         return None
     invite = icon_button('referral', ctx.t('MAIN_MENU_BTN_REFERRAL', 'Пригласить друга'), callback_data='menu_referrals')
-    return _Reply(ctx.t('TEXT_INTENT_REFERRAL', '🤝 Ссылка для друга и бонусы за приглашение:'), invite, ctx.home())
+    return _Reply(ctx.t('TEXT_INTENT_REFERRAL', '🤝 Пригласите друга по ссылке и получайте бонусы.'), invite, ctx.home())
 
 
 async def _promo(ctx: _Ctx) -> _Reply:
@@ -377,7 +377,7 @@ async def _promo(ctx: _Ctx) -> _Reply:
 async def _refund(ctx: _Ctx) -> _Reply | None:
     if not _is_support_enabled():
         return None
-    text = ctx.t('TEXT_INTENT_REFUND', 'С возвратом денег поможем в поддержке. Напишите, что случилось.')
+    text = ctx.t('TEXT_INTENT_REFUND', 'Напишите нам, что случилось, а мы поможем вернуть деньги.')
     return _Reply(text, ctx.support(), ctx.home())
 
 
@@ -436,7 +436,7 @@ async def handle_text_message(message: types.Message, db_user: User | None = Non
         language = db_user.language if db_user else settings.DEFAULT_LANGUAGE
         texts = get_texts(language)
         await message.answer(
-            texts.t('TEXT_INTENT_UNKNOWN_NO_SUPPORT', 'Не совсем понятно, что нужно. Выберите в меню.'),
+            texts.t('TEXT_INTENT_UNKNOWN_NO_SUPPORT', 'Мы не совсем поняли, что вам нужно. Выберите раздел в меню.'),
             reply_markup=get_back_keyboard(language),
         )
         return
@@ -480,12 +480,12 @@ async def handle_text_message(message: types.Message, db_user: User | None = Non
         if photo:
             offer = texts.t(
                 'TEXT_INTENT_PHOTO_OFFER',
-                'Этот скриншот можно отправить в поддержку одной кнопкой. Ответим здесь, в боте.',
+                'Отправьте этот скриншот в поддержку одной кнопкой, а мы ответим вам в этом чате.',
             )
         else:
             offer = texts.t(
                 'TEXT_INTENT_SEND_OFFER',
-                'Это сообщение можно отправить в поддержку одной кнопкой. Ответим здесь, в боте.',
+                'Отправьте это сообщение в поддержку одной кнопкой, а мы ответим вам в этом чате.',
             )
         text = f'{reply.text}\n\n{offer}' if reply else offer
         rows = [[button] for button in (reply.buttons if reply else []) if not _is_support_or_home(button)]
@@ -498,9 +498,9 @@ async def handle_text_message(message: types.Message, db_user: User | None = Non
 
     if reply is None:
         if _is_support_enabled():
-            text = texts.t('UNKNOWN_COMMAND_MESSAGE', 'Не совсем понятно, что нужно. Выберите в меню или напишите нам, и мы ответим.')
+            text = texts.t('UNKNOWN_COMMAND_MESSAGE', 'Мы не совсем поняли, что вам нужно. Выберите раздел в меню или напишите нам подробнее, а мы ответим в этом чате.')
         else:
-            text = texts.t('TEXT_INTENT_UNKNOWN_NO_SUPPORT', 'Не совсем понятно, что нужно. Выберите в меню.')
+            text = texts.t('TEXT_INTENT_UNKNOWN_NO_SUPPORT', 'Мы не совсем поняли, что вам нужно. Выберите раздел в меню.')
         support = _support_button(texts) if _is_support_enabled() else None
         reply = _Reply(text, ctx.home(), support)
 
@@ -559,11 +559,11 @@ async def send_text_to_support(callback: types.CallbackQuery, db_user: User, db:
         if ticket:
             # One open question at a time (as in the question form): the message goes into it.
             await TicketMessageCRUD.add_message(db, ticket.id, db_user.id, body, is_from_admin=False, **media)
-            done = texts.t('TEXT_INTENT_ADDED', '✅ <b>Добавили к вопросу #{id}</b>\nОтветим здесь, в боте.')
+            done = texts.t('TEXT_INTENT_ADDED', '✅ <b>Сообщение добавлено к вопросу #{id}</b>\nМы ответим в этом чате.')
         else:
             title = _ticket_title(body) or texts.t('TEXT_INTENT_PHOTO_TITLE', 'Скриншот')
             ticket = await TicketCRUD.create_ticket(db, db_user.id, title, body, 'normal', **media)
-            done = texts.t('TEXT_INTENT_SENT', '✅ <b>Вопрос #{id} отправлен</b>\nОтветим здесь, в боте.')
+            done = texts.t('TEXT_INTENT_SENT', '✅ <b>Вопрос #{id} отправлен</b>\nМы ответим в этом чате.')
     except Exception as error:
         logger.error('Не удалось отправить сообщение в поддержку', user_id=db_user.id, error=error)
         await callback.answer(
