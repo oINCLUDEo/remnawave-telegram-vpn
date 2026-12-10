@@ -959,6 +959,13 @@ async def main():
         except Exception as e:
             logger.error('Ошибка остановки сервиса отчетов', error=e)
 
+        try:
+            from app.analytics.collector import collector
+
+            await collector.stop()  # дописать события из очереди
+        except Exception as e:
+            logger.error('Ошибка остановки сбора пути клиентов', error=e)
+
         logger.info('ℹ️ Остановка Sheets синхронизации...')
         try:
             await sheets_sync_service.stop()

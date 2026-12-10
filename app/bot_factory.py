@@ -4,6 +4,7 @@ from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 
+from app.analytics.middleware import AnalyticsRequestMiddleware
 from app.config import settings
 from app.keyboards.button_icons import ButtonIconsMiddleware
 from app.keyboards.text_icons import TextIconsMiddleware
@@ -24,4 +25,6 @@ def create_bot(token: str | None = None, **kwargs) -> Bot:
     # (app/keyboards/button_icons.py, app/keyboards/text_icons.py).
     bot.session.middleware(ButtonIconsMiddleware())
     bot.session.middleware(TextIconsMiddleware())
+    # Every screen the bot shows, for the client's path (app/analytics).
+    bot.session.middleware(AnalyticsRequestMiddleware())
     return bot

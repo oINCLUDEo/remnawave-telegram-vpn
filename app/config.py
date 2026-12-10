@@ -302,6 +302,9 @@ class Settings(BaseSettings):
     # Настройки конструктора меню (API)
     MENU_LAYOUT_ENABLED: bool = False  # Включить управление меню через API
 
+    # Путь клиента в боте: экраны, нажатия, тексты, шаги ввода (app/analytics, таблица analytics_events)
+    ANALYTICS_ENABLED: bool = True
+
     # Настройки мониторинга трафика
     TRAFFIC_MONITORING_ENABLED: bool = False  # Глобальный переключатель (для обратной совместимости)
     TRAFFIC_THRESHOLD_GB_PER_DAY: float = 10.0  # Порог трафика в ГБ за сутки (для обратной совместимости)

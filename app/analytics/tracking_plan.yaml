@@ -1,0 +1,141 @@
+# Словарь событий пути клиента. Каждое событие проверяется по нему при записи:
+# неизвестное имя, лишнее или неверного типа свойство — событие не пишется, а считается.
+# Имена не переименовываем: новое значение — новое событие, version + 1.
+# План и определения метрик: brand/work/analytics/TRACKING-PLAN.md.
+version: 1
+
+events:
+  bot_started:
+    description: /start; метку из ссылки разбирает отчёт (кампания или приглашение) по таблицам бота
+    props:
+      source: {type: string, required: true}    # organic, link, gift, webauth
+      start_param: {type: string}               # только для link; токены подарков и входа не пишем
+
+  screen_viewed:
+    description: бот показал экран в ответ на действие человека (новое сообщение или правка)
+    props:
+      via: {type: string, required: true}       # button, text, command, input, message
+      buttons: {type: array}                    # id кнопок по порядку
+      msg_id: {type: integer}
+
+  notification_sent:
+    description: бот написал сам, без действия человека (напоминание, гигабайты, рассылка)
+    props:
+      kind: {type: string, required: true}      # первая строка сообщения, цифры заменены на #
+      buttons: {type: array}
+      msg_id: {type: integer}
+
+  button_clicked:
+    description: человек нажал кнопку под сообщением бота; screen — экран, на котором была кнопка
+    props:
+      button: {type: string, required: true}    # шаблон callback_data: цифры → #, токены → *
+      label: {type: string}                     # текст кнопки, который человек видел
+      pos: {type: string}                       # ряд.место, с 1
+      msg_id: {type: integer}
+      dwell_ms: {type: integer}                 # от показа экрана до нажатия
+      repeat: {type: integer}                   # который раз подряд жмёт ту же кнопку за 3 секунды
+      stale: {type: boolean}                    # сообщению больше суток
+      throttled: {type: boolean}                # антифлуд не пустил нажатие
+      step: {type: string}                      # шаг ввода, в котором был человек
+
+  text_sent:
+    description: текст вне шага ввода
+    props:
+      intent: {type: string, required: true}    # как понял бот; unknown — не понял; other — ответил другой обработчик
+      understood: {type: boolean}
+      text: {type: string}                      # маскированный, до 200 символов, стирается через 90 дней
+      throttled: {type: boolean}
+
+  command_sent:
+    description: /команда, кроме /start
+    props:
+      command: {type: string, required: true}
+      step: {type: string}
+      throttled: {type: boolean}
+
+  photo_sent:
+    description: скриншот вне шага ввода
+    props:
+      intent: {type: string}
+      throttled: {type: boolean}
+
+  input_submitted:
+    description: ответ в шаге ввода; содержимое не пишем
+    props:
+      step: {type: string, required: true}
+      attempt: {type: integer, required: true}  # номер попытки в этом шаге
+      ok: {type: boolean, required: true}       # шаг сменился, значит, бот принял ответ
+      kind: {type: string}                      # text, photo, other
+      throttled: {type: boolean}
+
+  bot_blocked:
+    description: человек остановил бота
+    props:
+      last_screen: {type: string}
+
+  bot_unblocked:
+    description: человек вернул бота
+    props: {}
+
+  error_shown:
+    description: обработка действия упала с ошибкой
+    props:
+      kind: {type: string, required: true}
+
+# Экран = что открывает действие. Ключ — шаблон callback_data (цифры → #) или /команда.
+# Чего нет в словаре, пишется как cb:<шаблон> и считается в ежедневном отчёте.
+screens:
+  '/start': start
+  '/menu': main_menu
+  back_to_menu: main_menu
+  menu_buy: tariffs
+  tariff_list: tariffs
+  'tariff_select:#': tariff_period
+  'tariff_confirm:#:#': tariff_confirm
+  subscription_confirm: purchase_confirm
+  return_to_saved_cart: saved_cart
+  clear_saved_cart: tariffs
+  menu_trial: trial_offer
+  trial_activate: trial_activated
+  menu_subscription: subscription
+  subscription_connect: connect
+  ios_happ_guide: ios_happ_guide
+  subscription_extend: renew
+  'tariff_extend:#': renew_period
+  'tariff_ext_confirm:#:#': renew_confirm
+  tariff_switch: tariff_switch
+  'tariff_sw_select:#': tariff_switch_period
+  'tariff_sw_period:#:#': tariff_switch_confirm
+  'tariff_sw_confirm:#:#': tariff_switch_done
+  subscription_settings: subscription_settings
+  subscription_manage_devices: devices
+  subscription_change_devices: devices_change
+  subscription_autopay: autopay
+  menu_balance: balance
+  balance_topup: topup_methods
+  balance_topup_other: topup_amount
+  'balance_topup_amount:#': invoice
+  balance_history: balance_history
+  saved_cards_list: saved_cards
+  menu_referrals: invite
+  referral_create_invite: invite_card
+  referral_show_qr: invite_qr
+  referral_list: invite_friends
+  referral_analytics: invite_bonuses
+  menu_promocode: promocode
+  menu_support: support
+  create_ticket: ticket_new
+  my_tickets: tickets
+  text_to_ticket: ticket_sent
+  menu_info: info
+  menu_faq: faq
+  'menu_faq_page:#:#': faq_page
+  menu_rules: rules
+  menu_privacy_policy: privacy_policy
+  menu_public_offer: public_offer
+  menu_server_status: server_status
+  menu_language: language
+  rules_accept: rules_accepted
+  rules_decline: rules_declined
+  privacy_policy_accept: privacy_accepted
+  privacy_policy_decline: privacy_declined

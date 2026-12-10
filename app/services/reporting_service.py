@@ -11,6 +11,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from sqlalchemy import func, not_, or_, select
 from sqlalchemy.sql import false, true
 
+from app.analytics.collector import collector
 from app.config import settings
 from app.database.crud.subscription import get_subscriptions_statistics
 from app.database.crud.transaction import REAL_PAYMENT_METHODS
@@ -240,6 +241,7 @@ class ReportingService:
             top_referrers = await self._get_top_referrers(session, start_utc, end_utc, limit=5)
             usage = await self._get_user_usage_stats(session)
             weekly_conversion = await self._get_weekly_trial_conversion_stats(session, start_utc, end_utc)
+        analytics_health = await collector.health_lines(start_utc, end_utc)
 
         conversion_rate = (
             (stats['trial_to_paid_conversions'] / stats['new_trials'] * 100) if stats['new_trials'] > 0 else 0.0
@@ -319,6 +321,9 @@ class ReportingService:
                 lines.append(f'{index}. {referrer_label}: {row["count"]} приглашений')
         else:
             lines.append('— данных нет')
+
+        if analytics_health:
+            lines += ['', *analytics_health]
 
         return '\n'.join(lines)
 

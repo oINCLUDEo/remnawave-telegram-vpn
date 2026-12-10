@@ -17,6 +17,7 @@ from aiogram import types
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.analytics.collector import note_intent
 from app.config import settings
 from app.database.crud.ticket import TicketCRUD, TicketMessageCRUD
 from app.database.models import TicketStatus, User
@@ -453,6 +454,7 @@ async def handle_text_message(message: types.Message, db_user: User | None = Non
         # A screenshot goes to support as it is: its caption only picks the reply above the offer.
         topics = [name for name in topics if name in _REPLIES]
     intent = topics[0] if topics else None
+    note_intent(intent)
     texts = get_texts(db_user.language)
 
     if intent == 'menu':
@@ -468,6 +470,7 @@ async def handle_text_message(message: types.Message, db_user: User | None = Non
             await message.answer(text, reply_markup=keyboard, parse_mode='HTML')
             return
         intent = None
+        note_intent(intent)
     if intent == 'rules':
         await message.answer(await get_rules(db_user.language), reply_markup=get_back_keyboard(db_user.language))
         return

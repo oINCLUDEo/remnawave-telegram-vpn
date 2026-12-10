@@ -8,6 +8,8 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
+from app.analytics.collector import note_throttled
+
 
 logger = structlog.get_logger(__name__)
 
@@ -76,6 +78,7 @@ class ThrottlingMiddleware(BaseMiddleware):
             timestamps = [ts for ts in timestamps if now - ts < self.start_window]
 
             if len(timestamps) >= self.start_max_calls:
+                note_throttled()
                 cooldown = max(1, int(self.start_window - (now - timestamps[0])) + 1)
                 logger.warning(
                     'Rate-limit /start burst exceeded',
@@ -99,6 +102,7 @@ class ThrottlingMiddleware(BaseMiddleware):
 
         if now - last_call < self.rate_limit:
             logger.debug('Throttling user', user_id=user_id)
+            note_throttled()
 
             # Для сообщений: молчим только если это состояние работы с тикетами; иначе показываем блок
             if isinstance(event, Message):

@@ -2807,6 +2807,31 @@ class ButtonClickLog(Base):
         return f"<ButtonClickLog id={self.id} button='{self.button_id}' user={self.user_id} at={self.clicked_at}>"
 
 
+class AnalyticsEvent(Base):
+    """What a person did in the bot and what the bot showed them, one row per event (app/analytics/)."""
+
+    __tablename__ = 'analytics_events'
+
+    event_id = Column(String(36), primary_key=True)
+    ts = Column(AwareDateTime(), nullable=False)
+    update_id = Column(BigInteger, nullable=True)
+    # Telegram ID too: people who leave before registration have no users.id yet.
+    tg_id = Column(BigInteger, nullable=False)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    event = Column(String(32), nullable=False)
+    screen = Column(String(80), nullable=True)
+    sub_state = Column(String(16), nullable=True)
+    props = Column(JSONB, nullable=False, default=dict)
+    schema_ver = Column(Integer, nullable=False)
+    is_internal = Column(Boolean, nullable=False, default=False)
+
+    __table_args__ = (
+        Index('ix_analytics_events_ts', 'ts'),
+        Index('ix_analytics_events_tg_ts', 'tg_id', 'ts'),
+        Index('ix_analytics_events_event_ts', 'event', 'ts'),
+    )
+
+
 class Webhook(Base):
     """Webhook конфигурация для подписки на события."""
 

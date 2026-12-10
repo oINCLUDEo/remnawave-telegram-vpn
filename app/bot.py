@@ -4,6 +4,7 @@ from aiogram import Bot, Dispatcher, types
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.fsm.storage.redis import RedisStorage
 
+from app.analytics.middleware import AnalyticsUpdateMiddleware, track_block
 from app.config import settings
 from app.handlers import (
     balance,
@@ -143,6 +144,10 @@ async def setup_bot() -> tuple[Bot, Dispatcher]:
         storage = MemoryStorage()
 
     dp = Dispatcher(storage=storage)
+
+    # The client's path (app/analytics): outside everything else, so throttled presses are recorded too.
+    dp.update.outer_middleware(AnalyticsUpdateMiddleware())
+    dp.my_chat_member.register(track_block)
 
     dp.message.middleware(ContextVarsMiddleware())
     dp.callback_query.middleware(ContextVarsMiddleware())
