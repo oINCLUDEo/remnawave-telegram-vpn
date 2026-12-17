@@ -23,6 +23,7 @@ from app.services.pricing_engine import pricing_engine
 from app.services.remnawave_service import RemnaWaveService
 from app.services.subscription_service import SubscriptionService
 from app.utils.pricing_utils import balance_covers_price
+from app.utils.subscription_utils import resolve_hwid_device_limit_for_payload
 
 from ...dependencies import get_cabinet_db, get_current_cabinet_user
 from ...schemas.subscription import TariffPurchaseRequest
@@ -430,8 +431,8 @@ async def switch_tariff(
     except Exception as e:
         logger.error('Failed to sync tariff switch with RemnaWave', error=e)
 
-    # Reset all devices on tariff switch
-    devices_reset = False
+    # The new tariff may fit fewer devices: drop only the extra ones
+    devices_removed = 0
     _switch_uuid = (
         subscription.remnawave_uuid
         if settings.is_multi_tariff_enabled() and subscription.remnawave_uuid
@@ -441,11 +442,11 @@ async def switch_tariff(
         try:
             service = RemnaWaveService()
             async with service.get_api_client() as api:
-                await api.reset_user_devices(_switch_uuid)
-                devices_reset = True
-                logger.info('Reset all devices for user on tariff switch', user_id=user.id)
+                devices_removed = await api.trim_user_devices(
+                    _switch_uuid, resolve_hwid_device_limit_for_payload(subscription)
+                )
         except Exception as e:
-            logger.error('Failed to reset devices on tariff switch', error=e)
+            logger.error('Failed to trim devices on tariff switch', error=e)
 
     await db.refresh(user)
     await db.refresh(subscription)
@@ -482,7 +483,7 @@ async def switch_tariff(
     response: dict[str, Any] = {
         'success': True,
         'message': f"Switched from '{old_tariff_name}' to '{new_tariff.name}'"
-        + (' (devices reset)' if devices_reset else ''),
+        + (f' (extra devices removed: {devices_removed})' if devices_removed else ''),
         'subscription': _subscription_to_response(subscription, user=user),
         'old_tariff_name': old_tariff_name,
         'new_tariff_id': new_tariff.id,
