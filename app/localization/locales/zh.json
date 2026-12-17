@@ -1883,5 +1883,14 @@
   "ERROR_SCREEN": "❌ <b>无法打开页面</b>\n请一分钟后再试。\n如果再次出错，请联系客服。",
   "ERROR_MESSAGE": "❌ <b>无法处理该消息</b>\n请一分钟后再试。\n如果再次出错，请联系客服。",
   "ERROR_RETRY_BUTTON": "重试",
-  "DAILY_SWITCH_WARNING": "⚠️ <b>剩余订阅将作废</b>\n您还剩 {days}。切换到按天计费的套餐后不会保留。"
+  "DAILY_SWITCH_WARNING": "⚠️ <b>剩余订阅将作废</b>\n您还剩 {days}。切换到按天计费的套餐后不会保留。",
+  "APP_LOGIN_ASK": "🔐 <b>您正在{device}登录 Ulya 吗?</b>\n请点击 Ulya 中显示的数字。",
+  "APP_LOGIN_ON_WINDOWS": "在电脑上",
+  "APP_LOGIN_ON_DEVICE": "在 {model} 上",
+  "APP_LOGIN_NOT_ME": "不是我",
+  "APP_LOGIN_OK": "✅ <b>登录已确认</b>\n请返回 Ulya。",
+  "APP_LOGIN_DENIED": "❌ <b>登录已取消</b>\n如果是您本人,请在 Ulya 中重新开始。如果不是,无需任何操作。",
+  "APP_LOGIN_TOO_MANY": "⚠️ <b>登录尝试次数过多</b>\n请一小时后再试。",
+  "APP_LOGIN_CLOSED": "⚠️ <b>账户已关闭</b>\n请联系客服。",
+  "APP_LOGIN_EXPIRED": "⚠️ <b>登录码已过期</b>\n请在 Ulya 中获取新的。"
 }
