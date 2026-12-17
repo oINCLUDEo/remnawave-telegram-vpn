@@ -7,6 +7,7 @@ from aiogram.fsm.storage.redis import RedisStorage
 from app.analytics.middleware import AnalyticsUpdateMiddleware, track_block
 from app.config import settings
 from app.handlers import (
+    app_login,
     balance,
     common,
     contests as user_contests,
@@ -194,6 +195,7 @@ async def setup_bot() -> tuple[Bot, Dispatcher]:
     dp.callback_query.middleware(SubscriptionStatusMiddleware())
     dp.pre_checkout_query.middleware(SubscriptionStatusMiddleware())
     start.register_handlers(dp)
+    app_login.register_handlers(dp)
     menu.register_handlers(dp)
     subscription.register_handlers(dp)
     balance.register_balance_handlers(dp)

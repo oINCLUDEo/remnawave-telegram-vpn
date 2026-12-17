@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.cabinet.routes import router as cabinet_router
+from app.client_api.app import client_app
 from app.config import settings
 from app.services.disposable_email_service import disposable_email_service
 from app.services.payment_service import PaymentService
@@ -184,6 +185,8 @@ def create_unified_app(
     @app.on_event('shutdown')
     async def stop_disposable_email_service() -> None:  # pragma: no cover - event hook
         await disposable_email_service.stop()
+
+    app.mount('/app/v1', client_app)
 
     miniapp_mounted, miniapp_path = _mount_miniapp_static(app)
     _mount_uploads_static(app)

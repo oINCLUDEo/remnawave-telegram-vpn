@@ -1060,52 +1060,9 @@ async def reduce_devices(
             detail=f'Cannot reduce below minimum device limit ({min_device_limit}) for your tariff',
         )
 
-    # Get connected devices and remove excess (last connected ones)
-    connected_devices_count = 0
-    devices_removed_count = 0
-    _puuid = _resolve_panel_uuid(subscription, user)
-    if _puuid:
-        try:
-            service = RemnaWaveService()
-            async with service.get_api_client() as api:
-                response = await api.get_user_devices_all(_puuid)
-                if response:
-                    devices_list = response.get('devices', [])
-                    connected_devices_count = len(devices_list)
-
-                    # If connected devices exceed new limit, remove excess (last connected)
-                    if connected_devices_count > new_device_limit:
-                        devices_to_remove = connected_devices_count - new_device_limit
-                        logger.info(
-                            'Removing excess devices for user had new limit',
-                            devices_to_remove=devices_to_remove,
-                            user_id=user.id,
-                            connected_devices_count=connected_devices_count,
-                            new_device_limit=new_device_limit,
-                        )
-
-                        # Sort by date (oldest first) and remove the last ones
-                        sorted_devices = sorted(
-                            devices_list,
-                            key=lambda d: d.get('updatedAt') or d.get('createdAt') or '\xff',
-                        )
-                        devices_to_delete = sorted_devices[-devices_to_remove:]
-
-                        for device in devices_to_delete:
-                            device_hwid = device.get('hwid')
-                            if device_hwid:
-                                try:
-                                    delete_data = {'userUuid': _puuid, 'hwid': device_hwid}
-                                    await api._make_request('POST', '/api/hwid/devices/delete', data=delete_data)
-                                    devices_removed_count += 1
-                                    logger.info('Removed device for user', device_hwid=device_hwid, user_id=user.id)
-                                except Exception as del_error:
-                                    logger.error('Error removing device', device_hwid=device_hwid, del_error=del_error)
-        except Exception as e:
-            logger.error('Error checking/removing devices', error=e)
-
     old_device_limit = current_device_limit
     user_id = user.id  # save before potential rollback (expires ORM objects)
+    _puuid = _resolve_panel_uuid(subscription, user)
 
     # Update subscription in memory (will be committed by update_remnawave_user on success)
     subscription.device_limit = new_device_limit
@@ -1128,6 +1085,16 @@ async def reduce_devices(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail='Не удалось обновить VPN-панель. Попробуйте позже.',
         )
+
+    # Only after the panel took the new limit: drop the extra devices, the longest unused first
+    devices_removed_count = 0
+    if _puuid:
+        try:
+            service = RemnaWaveService()
+            async with service.get_api_client() as api:
+                devices_removed_count = await api.trim_user_devices(_puuid, new_device_limit)
+        except Exception as e:
+            logger.error('Error removing extra devices', error=e)
 
     logger.info(
         'User reduced device limit',

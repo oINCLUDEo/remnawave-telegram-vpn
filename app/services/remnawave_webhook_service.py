@@ -34,7 +34,7 @@ from app.database.crud.subscription import (
     update_subscription_usage,
 )
 from app.database.crud.user import get_user_by_id, get_user_by_remnawave_uuid, get_user_by_telegram_id
-from app.database.models import Subscription, SubscriptionServer, SubscriptionStatus, User
+from app.database.models import AppDevice, Subscription, SubscriptionServer, SubscriptionStatus, User
 from app.keyboards.icons import ICONS, icon_label
 from app.localization.texts import get_texts
 from app.services.admin_notification_service import AdminNotificationService
@@ -1664,6 +1664,11 @@ class RemnaWaveWebhookService:
     ) -> None:
         device_name = self._extract_device_name(data)
         logger.info('Webhook: device deleted for user', user_id=user.id, device_name=device_name or '(empty)')
+        # Removed here, in the cabinet or in the panel: the Ulya app on that device must sign in again.
+        hwid = (data.get('hwidUserDevice') or {}).get('hwid')
+        if hwid:
+            await db.execute(delete(AppDevice).where(AppDevice.user_id == user.id, AppDevice.hwid == hwid))
+            await db.commit()
         await self._notify_user(
             user,
             'WEBHOOK_DEVICE_DELETED',

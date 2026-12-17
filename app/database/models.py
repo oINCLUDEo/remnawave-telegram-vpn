@@ -3475,3 +3475,16 @@ class NewsTag(Base):
 
     def __repr__(self) -> str:
         return f"<NewsTag id={self.id} name='{self.name}'>"
+
+
+class AppDevice(Base):
+    """A device signed in to the Ulya app. Only the hash of its key is stored."""
+
+    __tablename__ = 'app_devices'
+    __table_args__ = (UniqueConstraint('user_id', 'hwid', name='uq_app_devices_user_hwid'),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    hwid = Column(String(128), nullable=False)
+    key_hash = Column(String(64), nullable=False, unique=True)
+    created_at = Column(AwareDateTime(), server_default=func.now(), nullable=False)

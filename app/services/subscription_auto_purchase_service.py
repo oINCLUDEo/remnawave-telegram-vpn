@@ -35,6 +35,7 @@ from app.services.subscription_service import SubscriptionService
 from app.services.user_cart_service import user_cart_service
 from app.utils.message_patch import send_banner_message
 from app.utils.pricing_utils import balance_covers_price
+from app.utils.subscription_utils import resolve_hwid_device_limit_for_payload
 
 
 logger = structlog.get_logger(__name__)
@@ -1238,10 +1239,10 @@ async def _auto_switch_tariff(
 
             service = RemnaWaveService()
             async with service.get_api_client() as api:
-                await api.reset_user_devices(_uuid)
+                await api.trim_user_devices(_uuid, resolve_hwid_device_limit_for_payload(subscription))
         except Exception as error:
             logger.warning(
-                '⚠️ Автосмена тарифа: не удалось сбросить устройства',
+                '⚠️ Автосмена тарифа: не удалось убрать лишние устройства',
                 format_user_id=_format_user_id(user),
                 error=error,
             )
