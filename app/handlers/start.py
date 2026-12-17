@@ -24,6 +24,7 @@ from app.database.crud.user import (
     get_user_by_telegram_id,
 )
 from app.database.models import GuestPurchase, GuestPurchaseStatus, PinnedMessage, SubscriptionStatus, UserStatus
+from app.handlers.app_login import ask_app_login
 from app.handlers.menu import build_main_menu
 from app.keyboards.inline import (
     get_back_keyboard,
@@ -38,6 +39,7 @@ from app.middlewares.channel_checker import (
     get_pending_payload_from_redis,
 )
 from app.services.admin_notification_service import AdminNotificationService
+from app.services.app_login_service import attempt_from_payload
 from app.services.campaign_service import AdvertisingCampaignService
 from app.services.channel_subscription_service import channel_subscription_service
 from app.services.phantom_service import claim_phantom, merge_phantom_into_user
@@ -623,6 +625,19 @@ async def cmd_start(message: types.Message, state: FSMContext, db: AsyncSession,
             await state.update_data(pending_gift_token=gift_token)
             start_parameter = None  # Don't treat as campaign or referral
 
+    # Signing in to the Ulya app: /start app_{attempt}
+    app_login_attempt = attempt_from_payload(start_parameter)
+    if app_login_attempt:
+        start_parameter = None  # not a campaign or a referral code
+        if data.pop('pending_start_payload', None):  # came back after the channel check, must not repeat
+            await state.set_data(data)
+            await delete_pending_payload_from_redis(message.from_user.id)
+        user = db_user or await get_user_by_telegram_id(db, message.from_user.id)
+        if user and user.status != UserStatus.DELETED.value:
+            await ask_app_login(message.bot, user, app_login_attempt)
+            return
+        # A new person registers first, the question comes right after the welcome message.
+
     # Handle web auth deep links: /start webauth_{token}
     if start_parameter and start_parameter.startswith('webauth_'):
         web_auth_token = start_parameter.removeprefix('webauth_')
@@ -942,6 +957,9 @@ async def cmd_start(message: types.Message, state: FSMContext, db: AsyncSession,
         state=state,
         db=db,
     )
+
+    if app_login_attempt and (user := await get_user_by_telegram_id(db, message.from_user.id)):
+        await ask_app_login(message.bot, user, app_login_attempt)
 
 
 async def process_language_selection(
@@ -1950,6 +1968,7 @@ async def required_sub_channel_check(
 
         if pending_start_payload:
             logger.info("📦 CHANNEL CHECK: Найден сохраненный payload ''", pending_start_payload=pending_start_payload)
+        app_login_attempt = attempt_from_payload(pending_start_payload)
 
         user = db_user
         if not user:
@@ -1993,7 +2012,9 @@ async def required_sub_channel_check(
 
             # Обрабатываем payload только если ещё не обработан
             # (проверяем по наличию referral_code или campaign_id в state)
-            if not state_data.get('referral_code') and not state_data.get('campaign_id'):
+            if app_login_attempt:
+                pass  # the question comes after the menu
+            elif not state_data.get('referral_code') and not state_data.get('campaign_id'):
                 campaign = await get_campaign_by_start_parameter(
                     db,
                     pending_start_payload,
@@ -2234,6 +2255,9 @@ async def required_sub_channel_check(
                 )
             if pinned_message and not pinned_message.send_before_menu:
                 await _send_pinned_message(bot, db, user, pinned_message)
+
+        if app_login_attempt and user:
+            await ask_app_login(bot, user, app_login_attempt)
 
     except TelegramBadRequest as e:
         error_msg = str(e).lower()

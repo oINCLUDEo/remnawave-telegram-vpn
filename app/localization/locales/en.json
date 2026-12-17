@@ -2052,5 +2052,14 @@
   "DISCOUNT_TARIFF_PRICE_LINE": "{icon} “{name}” for {price} instead of {old_price}",
   "ERROR_SCREEN": "❌ <b>Could not open the screen</b>\nPlease try again in a minute.\nIf it happens again, message support.",
   "ERROR_MESSAGE": "❌ <b>Could not process the message</b>\nPlease try again in a minute.\nIf it happens again, message support.",
-  "ERROR_RETRY_BUTTON": "Try again"
+  "ERROR_RETRY_BUTTON": "Try again",
+  "APP_LOGIN_ASK": "🔐 <b>Signing in to Ulya {device}?</b>\nPress the number you see in Ulya.",
+  "APP_LOGIN_ON_WINDOWS": "on a computer",
+  "APP_LOGIN_ON_DEVICE": "on {model}",
+  "APP_LOGIN_NOT_ME": "Not me",
+  "APP_LOGIN_OK": "✅ <b>Sign-in confirmed</b>\nGo back to Ulya.",
+  "APP_LOGIN_DENIED": "❌ <b>Sign-in cancelled</b>\nIf it was you, start again in Ulya. If not, do nothing.",
+  "APP_LOGIN_TOO_MANY": "⚠️ <b>Too many sign-in attempts</b>\nTry again in an hour.",
+  "APP_LOGIN_CLOSED": "⚠️ <b>The account is closed</b>\nWrite to support.",
+  "APP_LOGIN_EXPIRED": "⚠️ <b>The sign-in code has expired</b>\nGet a new one in Ulya."
 }
