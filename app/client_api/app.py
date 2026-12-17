@@ -23,6 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cabinet.ip_utils import get_client_ip
 from app.config import settings
+from app.database.crud.device_name import (
+    DEVICE_NAME_MAX,
+    device_key,
+    device_title,
+    get_device_names,
+    set_device_name,
+)
 from app.database.crud.tariff import get_tariffs_for_user
 from app.database.crud.user import get_user_by_id
 from app.database.database import AsyncSessionLocal
@@ -283,17 +290,26 @@ def _client_name(user_agent: str | None) -> str:
     return name if name in ('ulya', 'happ', 'incy') else 'other'
 
 
+async def _hwid(user: User, device_id: str) -> str:
+    for d in await _panel_devices(user):
+        if d.get('hwid') and device_key(d['hwid']) == device_id:
+            return d['hwid']
+    raise ApiError(404, 'not_found')
+
+
 @client_app.get('/devices')
-async def devices(me: Me) -> dict[str, Any]:
+async def devices(me: Me, db: Db) -> dict[str, Any]:
     device, user = me
     rows = await _panel_devices(user)
+    names = await get_device_names(db, user.id)
     rows.sort(key=lambda d: d.get('updatedAt') or '', reverse=True)
     return {
         'limit': (user.subscription.device_limit or None) if user.subscription else None,
         'devices': [
             {
-                'id': _hash(d['hwid'])[:16],
-                'name': d.get('deviceModel') or d.get('platform') or '',
+                'id': device_key(d['hwid']),
+                'name': device_title(d, names),
+                'model': d.get('deviceModel') or '',
                 'platform': (d.get('platform') or '').lower(),
                 'app': _client_name(d.get('userAgent')),
                 'last_seen': d.get('updatedAt'),
@@ -305,14 +321,21 @@ async def devices(me: Me) -> dict[str, Any]:
     }
 
 
+class DeviceRename(BaseModel):
+    name: str = Field(max_length=DEVICE_NAME_MAX)  # empty gives the device its own name back
+
+
+@client_app.patch('/devices/{device_id}')
+async def rename_device(device_id: str, body: DeviceRename, me: Me, db: Db) -> dict[str, Any]:
+    user = me[1]
+    await set_device_name(db, user.id, await _hwid(user, device_id), ' '.join(body.name.split()) or None)
+    return {}
+
+
 @client_app.delete('/devices/{device_id}')
 async def remove_device(device_id: str, me: Me, db: Db) -> dict[str, Any]:
     user = me[1]
-    hwid = next(
-        (d['hwid'] for d in await _panel_devices(user) if d.get('hwid') and _hash(d['hwid'])[:16] == device_id), None
-    )
-    if not hwid:
-        raise ApiError(404, 'not_found')
+    hwid = await _hwid(user, device_id)
     async with RemnaWaveService().get_api_client() as api:
         if not await api.remove_device(_panel_uuid(user), hwid):
             raise ApiError(503, 'try_later')

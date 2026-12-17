@@ -1892,5 +1892,20 @@
   "APP_LOGIN_DENIED": "❌ <b>登录已取消</b>\n如果是您本人,请在 Ulya 中重新开始。如果不是,无需任何操作。",
   "APP_LOGIN_TOO_MANY": "⚠️ <b>登录尝试次数过多</b>\n请一小时后再试。",
   "APP_LOGIN_CLOSED": "⚠️ <b>账户已关闭</b>\n请联系客服。",
-  "APP_LOGIN_EXPIRED": "⚠️ <b>登录码已过期</b>\n请在 Ulya 中获取新的。"
+  "APP_LOGIN_EXPIRED": "⚠️ <b>登录码已过期</b>\n请在 Ulya 中获取新的。",
+  "DEVICES_COUNT": "已连接：<b>{count} / {limit}</b>",
+  "DEVICES_COUNT_UNLIMITED": "已连接：<b>{count}</b>",
+  "DEVICES_HINT": "点击设备可以为它命名或断开连接。\n\n看到陌生设备？请断开它并更换链接：用旧链接它会再次连接。",
+  "DEVICE_LAST_SEEN": "最近在线：{date}",
+  "DEVICE_BTN_RENAME": "重命名",
+  "DEVICE_BTN_OFF": "断开连接",
+  "DEVICE_RENAME_ASK": "✏️ <b>给“{device}”起什么名字？</b>\n\n请直接发送名称，最多 {limit} 个字符。例如：妈妈的手机。",
+  "DEVICE_RENAME_RESET": "恢复原名称",
+  "DEVICE_RENAME_TOO_LONG": "太长了。请缩短到 {limit} 个字符以内。",
+  "CHANGE_LINK_BTN": "更换链接",
+  "CHANGE_LINK_ASK": "🔗 <b>更换链接？</b>\n\n旧链接将对所有持有者失效。您的设备上的 VPN 也会关闭，直到您重新连接它们。",
+  "CHANGE_LINK_YES": "是的，更换",
+  "CHANGE_LINK_DONE": "✅ <b>链接已更新</b>\n\n旧链接不再有效。请重新连接您的设备。",
+  "CHANGE_LINK_WAIT": "链接刚刚更换过。15 分钟后可以再次更换。",
+  "CHANGE_LINK_FAILED": "未能成功，链接未变。请几分钟后重试。"
 }

@@ -2061,5 +2061,20 @@
   "APP_LOGIN_DENIED": "❌ <b>Sign-in cancelled</b>\nIf it was you, start again in Ulya. If not, do nothing.",
   "APP_LOGIN_TOO_MANY": "⚠️ <b>Too many sign-in attempts</b>\nTry again in an hour.",
   "APP_LOGIN_CLOSED": "⚠️ <b>The account is closed</b>\nWrite to support.",
-  "APP_LOGIN_EXPIRED": "⚠️ <b>The sign-in code has expired</b>\nGet a new one in Ulya."
+  "APP_LOGIN_EXPIRED": "⚠️ <b>The sign-in code has expired</b>\nGet a new one in Ulya.",
+  "DEVICES_COUNT": "Connected: <b>{count} of {limit}</b>",
+  "DEVICES_COUNT_UNLIMITED": "Connected: <b>{count}</b>",
+  "DEVICES_HINT": "Press a device to name it or disconnect it.\n\nSee one that is not yours? Disconnect it and change the link: with the old one it will connect again.",
+  "DEVICE_LAST_SEEN": "Last online {date}",
+  "DEVICE_BTN_RENAME": "Rename",
+  "DEVICE_BTN_OFF": "Disconnect",
+  "DEVICE_RENAME_ASK": "✏️ <b>What to call “{device}”?</b>\n\nSend the name as a message, up to {limit} characters. For example: Mom’s phone.",
+  "DEVICE_RENAME_RESET": "Use the original name",
+  "DEVICE_RENAME_TOO_LONG": "Too long. Make it shorter, up to {limit} characters.",
+  "CHANGE_LINK_BTN": "Change the link",
+  "CHANGE_LINK_ASK": "🔗 <b>Change the link?</b>\n\nThe old one will stop working for everyone who has it. The VPN will also turn off on your devices until you connect them again.",
+  "CHANGE_LINK_YES": "Yes, change it",
+  "CHANGE_LINK_DONE": "✅ <b>The link is new</b>\n\nThe old one no longer works. Connect your devices again.",
+  "CHANGE_LINK_WAIT": "The link has just been changed. You can do it again in 15 minutes.",
+  "CHANGE_LINK_FAILED": "It did not work, the link is the same. Try again in a few minutes."
 }

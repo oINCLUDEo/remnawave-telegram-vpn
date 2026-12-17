@@ -5,13 +5,13 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 from aiogram.exceptions import TelegramForbiddenError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database.crud.server_squad import get_all_server_squads
 from app.database.crud.user import get_user_by_id
-from app.database.models import Subscription, SubscriptionStatus, User
+from app.database.models import AppDevice, Subscription, SubscriptionStatus, User
 from app.external.remnawave_api import RemnaWaveAPI, RemnaWaveAPIError, RemnaWaveUser, TrafficLimitStrategy, UserStatus
 from app.keyboards.icons import ICONS
 from app.utils.subscription_utils import (
@@ -911,6 +911,9 @@ class SubscriptionService:
             return None
 
     async def revoke_subscription(self, db: AsyncSession, subscription: Subscription) -> str | None:
+        """Gives the subscription a new link and frees its devices: whoever held the old link is out."""
+        from app.services.remnawave_webhook_service import RemnaWaveWebhookService
+
         try:
             user = await get_user_by_id(db, subscription.user_id)
             if not user:
@@ -930,12 +933,16 @@ class SubscriptionService:
                 return None
 
             async with self.get_api_client() as api:
+                RemnaWaveWebhookService.mute_device_messages(user.id)  # the person did it and sees the result
                 updated_user = await api.revoke_user_subscription(revoke_uuid)
 
                 subscription.remnawave_short_uuid = updated_user.short_uuid
                 subscription.subscription_url = updated_user.subscription_url
                 subscription.subscription_crypto_link = updated_user.happ_crypto_link
+                await db.execute(delete(AppDevice).where(AppDevice.user_id == user.id))
                 await db.commit()
+                # After the new link is saved: nobody can take a freed place by the old one.
+                await api.reset_user_devices(revoke_uuid)
 
                 logger.info('✅ Обновлена ссылка подписки для', _format_user_log=self._format_user_log(user))
                 return updated_user.subscription_url

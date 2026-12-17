@@ -22,6 +22,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.database.crud.device_name import get_device_names
 from app.database.crud.tariff import get_tariff_by_id
 from app.database.models import Subscription, TransactionType, User
 from app.services.subscription_service import SubscriptionService
@@ -777,11 +778,13 @@ async def get_devices(
             response = await api.get_user_devices_all(_puuid)
 
             devices_list = response.get('devices', [])
+            names = await get_device_names(db, user.id)
             formatted_devices = []
             for device in devices_list:
                 hwid = device.get('hwid') or device.get('deviceId') or device.get('id')
                 platform = device.get('platform') or device.get('platformType') or 'Unknown'
                 model = device.get('deviceModel') or device.get('model') or device.get('name') or 'Unknown'
+                model = names.get(hwid, model)
                 created_at = device.get('updatedAt') or device.get('lastSeen') or device.get('createdAt')
 
                 formatted_devices.append(

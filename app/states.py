@@ -30,6 +30,8 @@ class SubscriptionStates(StatesGroup):
     selecting_custom_traffic = State()
     confirming_custom_purchase = State()
 
+    naming_device = State()
+
 
 class BalanceStates(StatesGroup):
     waiting_for_amount = State()

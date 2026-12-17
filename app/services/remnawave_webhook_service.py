@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import re
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -144,6 +145,7 @@ class RemnaWaveWebhookService:
     _recent_recreations: dict[int, datetime] = {}
     _RECREATION_GUARD_SECONDS: int = 120  # 2-minute cooldown
     _intentional_panel_deletions_by_uuid: dict[str, datetime] = {}
+    _muted_until: dict[int, float] = {}
     _intentional_panel_deletions_by_telegram_id: dict[int, datetime] = {}
     _INTENTIONAL_PANEL_DELETION_GUARD_SECONDS: int = 300
     _MAX_INTENTIONAL_ENTRIES: int = 10_000
@@ -191,6 +193,12 @@ class RemnaWaveWebhookService:
     def needs_db_session(self, event_name: str) -> bool:
         """Check if the event requires a DB session (user handler or dual event)."""
         return event_name in self._user_handlers
+
+    @classmethod
+    def mute_device_messages(cls, user_id: int) -> None:
+        """For a minute the panel's echo about a new link and removed devices is not sent to the person."""
+        now = time.monotonic()
+        cls._muted_until = {k: v for k, v in cls._muted_until.items() if v > now} | {user_id: now + 60}
 
     @classmethod
     def _prune_intentional_panel_deletions(cls) -> None:
@@ -715,6 +723,10 @@ class RemnaWaveWebhookService:
         setting_key = _TEXT_KEY_TO_SETTING.get(text_key)
         if setting_key and not getattr(settings, setting_key, True):
             logger.debug('Webhook notification disabled via', text_key=text_key, setting_key=setting_key)
+            return
+
+        muted = self._muted_until.get(user.id, 0) > time.monotonic()
+        if muted and text_key in ('WEBHOOK_SUB_REVOKED', 'WEBHOOK_DEVICE_DELETED'):
             return
 
         texts = get_texts(user.language)
@@ -1481,9 +1493,8 @@ class RemnaWaveWebhookService:
             if subscription.subscription_crypto_link != new_crypto_link:
                 subscription.subscription_crypto_link = new_crypto_link
                 changed = True
-        elif new_url and subscription.subscription_crypto_link:
+        elif changed and subscription.subscription_crypto_link:  # the old one belongs to the old link
             subscription.subscription_crypto_link = None
-            changed = True
 
         # Always stamp to protect from sync overwrite
         self._stamp_webhook_update(subscription)

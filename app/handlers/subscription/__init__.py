@@ -43,7 +43,6 @@ from .countries import (
 from .devices import (
     confirm_add_devices,
     confirm_change_devices,
-    confirm_reset_devices,
     execute_change_devices,
     get_current_devices_count,
     get_current_devices_detailed,
@@ -52,13 +51,8 @@ from .devices import (
     handle_app_selection,
     handle_change_devices,
     handle_device_guide,
-    handle_device_management,
-    handle_devices_page,
-    handle_reset_devices,
-    handle_single_device_reset,
     handle_specific_app_guide,
     show_device_connection_help,
-    show_devices_page,
 )
 from .happ import (
     handle_happ_download_back,
@@ -70,6 +64,7 @@ from .links import (
     handle_connect_subscription,
     handle_open_subscription_link,
 )
+from .my_devices import handle_device_management
 from .my_subscriptions import (
     handle_subscription_delete_confirm,
     handle_subscription_delete_execute,
@@ -139,7 +134,6 @@ __all__ = [
     'confirm_change_devices',
     'confirm_extend_subscription',
     'confirm_purchase',
-    'confirm_reset_devices',
     'confirm_reset_traffic',
     'confirm_switch_traffic',
     'countries_continue',
@@ -174,7 +168,6 @@ __all__ = [
     'handle_connect_subscription',
     'handle_device_guide',
     'handle_device_management',
-    'handle_devices_page',
     'handle_extend_subscription',
     'handle_happ_download_back',
     'handle_happ_download_close',
@@ -184,10 +177,8 @@ __all__ = [
     'handle_no_traffic_packages',
     'handle_open_subscription_link',
     'handle_promo_offer_close',
-    'handle_reset_devices',
     'handle_reset_traffic',
     'handle_saved_cards_list',
-    'handle_single_device_reset',
     'handle_specific_app_guide',
     'handle_subscription_cancel',
     'handle_subscription_config_back',
@@ -220,7 +211,6 @@ __all__ = [
     'set_autopay_days',
     'show_autopay_days',
     'show_device_connection_help',
-    'show_devices_page',
     'show_my_subscriptions',
     'show_subscription_detail',
     'show_subscription_info',

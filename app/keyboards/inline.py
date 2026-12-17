@@ -2404,65 +2404,6 @@ def get_cryptobot_payment_keyboard(
     )
 
 
-def get_devices_management_keyboard(
-    devices: list[dict],
-    pagination,
-    language: str = DEFAULT_LANGUAGE,
-    back_callback: str = 'subscription_settings',
-) -> InlineKeyboardMarkup:
-    texts = get_texts(language)
-
-    keyboard = []
-
-    for i, device in enumerate(devices):
-        platform = device.get('platform', 'Unknown')
-        device_model = device.get('deviceModel', 'Unknown')
-        device_info = f'{platform} - {device_model}'
-
-        if len(device_info) > 25:
-            device_info = device_info[:22] + '...'
-
-        keyboard.append(
-            [InlineKeyboardButton(text=f'🔄 {device_info}', callback_data=f'reset_device_{i}_{pagination.page}')]
-        )
-
-    if pagination.total_pages > 1:
-        nav_row = []
-
-        if pagination.has_prev:
-            nav_row.append(
-                InlineKeyboardButton(
-                    text=texts.t('PAGINATION_PREV', '⬅️'), callback_data=f'devices_page_{pagination.prev_page}'
-                )
-            )
-
-        nav_row.append(
-            InlineKeyboardButton(text=f'{pagination.page}/{pagination.total_pages}', callback_data='current_page')
-        )
-
-        if pagination.has_next:
-            nav_row.append(
-                InlineKeyboardButton(
-                    text=texts.t('PAGINATION_NEXT', '➡️'), callback_data=f'devices_page_{pagination.next_page}'
-                )
-            )
-
-        keyboard.append(nav_row)
-
-    keyboard.append(
-        [
-            InlineKeyboardButton(
-                text=texts.t('RESET_ALL_DEVICES_BUTTON', '🔄 Сбросить все устройства'),
-                callback_data='reset_all_devices',
-            )
-        ]
-    )
-
-    keyboard.append([InlineKeyboardButton(text=texts.BACK, callback_data=back_callback)])
-
-    return InlineKeyboardMarkup(inline_keyboard=keyboard)
-
-
 def get_updated_subscription_settings_keyboard(
     language: str = DEFAULT_LANGUAGE,
     show_countries_management: bool = True,
@@ -2560,24 +2501,6 @@ def get_updated_subscription_settings_keyboard(
     keyboard.append([InlineKeyboardButton(text=texts.BACK, callback_data='menu_subscription')])
 
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
-
-
-def get_device_reset_confirm_keyboard(
-    device_info: str, device_index: int, page: int, language: str = DEFAULT_LANGUAGE
-) -> InlineKeyboardMarkup:
-    texts = get_texts(language)
-
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=texts.t('RESET_DEVICE_CONFIRM_BUTTON', '✅ Да, сбросить это устройство'),
-                    callback_data=f'confirm_reset_device_{device_index}_{page}',
-                )
-            ],
-            [InlineKeyboardButton(text=texts.CANCEL, callback_data=f'devices_page_{page}')],
-        ]
-    )
 
 
 def get_device_management_help_keyboard(language: str = DEFAULT_LANGUAGE) -> InlineKeyboardMarkup:

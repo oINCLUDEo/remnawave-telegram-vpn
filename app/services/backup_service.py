@@ -31,6 +31,7 @@ from app.database.models import (
     AdminRole,
     AdvertisingCampaign,
     AdvertisingCampaignRegistration,
+    AppDevice,
     BroadcastHistory,
     ButtonClickLog,
     CabinetRefreshToken,
@@ -39,6 +40,7 @@ from app.database.models import (
     ContestRound,
     ContestTemplate,
     CryptoBotPayment,
+    DeviceName,
     DiscountOffer,
     FaqPage,
     FaqSetting,
@@ -233,6 +235,9 @@ class BackupService:
             UserChannelSubscription,
             PartnerApplication,
             CabinetRefreshToken,
+            # --- Devices ---
+            AppDevice,
+            DeviceName,
         ]
 
         self.backup_models_ordered = self._base_backup_models.copy()

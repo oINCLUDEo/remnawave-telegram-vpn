@@ -3492,3 +3492,13 @@ class AppDevice(Base):
     hwid = Column(String(128), nullable=False)
     key_hash = Column(String(64), nullable=False, unique=True)
     created_at = Column(AwareDateTime(), server_default=func.now(), nullable=False)
+
+
+class DeviceName(Base):
+    """The name a person gave their device, e.g. «Мамин телефон»."""
+
+    __tablename__ = 'device_names'
+
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    hwid = Column(String(255), primary_key=True)
+    name = Column(String(60), nullable=False)

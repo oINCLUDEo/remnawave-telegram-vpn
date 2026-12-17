@@ -362,7 +362,7 @@ async def handle_device_management_menu(
     if not subscription:
         return
 
-    from .devices import handle_device_management
+    from .my_devices import handle_device_management
 
     await handle_device_management(callback, db_user, db, state)
 
