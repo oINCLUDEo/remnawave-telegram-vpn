@@ -1403,6 +1403,10 @@ class Subscription(Base):
     # tariff's leftover usage). See SubscriptionService.grant_reserve_squad_grace.
     reserve_original_used_traffic_bytes = Column(BigInteger, nullable=True)
 
+    # The panel did not take the last change (it was down): since when. Until it does,
+    # the bot's date is the right one and the monitoring loop keeps sending it.
+    panel_retry_since = Column(AwareDateTime(), nullable=True)
+
     autopay_enabled = Column(Boolean, default=False)
     autopay_days_before = Column(Integer, default=3)
 

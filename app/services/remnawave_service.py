@@ -2063,9 +2063,12 @@ class RemnaWaveService:
             expire_at_str = panel_user.get('expireAt', '')
             # Во время «Только Telegram» в панели стоят временные ACTIVE и «сейчас + 3 дня»,
             # а не оплаченный срок: дату и статус не трогаем (как в _handle_user_modified).
-            in_reserve_grace = subscription.reserve_access_granted_at is not None
+            # То же, пока панель не приняла последнее изменение: правильные значения у бота.
+            bot_is_right = (
+                subscription.reserve_access_granted_at is not None or subscription.panel_retry_since is not None
+            )
 
-            if expire_at_str and not in_reserve_grace:
+            if expire_at_str and not bot_is_right:
                 # expire_at приходит в UTC (naive) из _parse_remnawave_date
                 expire_at = self._parse_remnawave_date(expire_at_str)
 
@@ -2112,7 +2115,7 @@ class RemnaWaveService:
             # Конвертируем end_date в UTC для корректного сравнения с current_time
             end_date_utc = self._local_to_utc(subscription.end_date)
 
-            if in_reserve_grace:
+            if bot_is_right:
                 new_status = subscription.status
             elif panel_status == 'ACTIVE' and end_date_utc > current_time:
                 new_status = SubscriptionStatus.ACTIVE.value

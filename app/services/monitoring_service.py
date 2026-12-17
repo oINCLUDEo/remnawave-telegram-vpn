@@ -120,6 +120,7 @@ class MonitoringService:
         self._notified_users: set[str] = set()
         self._last_cleanup = datetime.now(UTC)
         self._sla_task = None
+        self._panel_retry_task = None
 
     async def _send_message_with_logo(
         self,
@@ -264,6 +265,8 @@ class MonitoringService:
                 self._sla_task = asyncio.create_task(self._sla_loop())
         except Exception as e:
             logger.error('Не удалось запустить SLA-мониторинг', error=e)
+        if not self._panel_retry_task or self._panel_retry_task.done():
+            self._panel_retry_task = asyncio.create_task(self._panel_retry_loop())
 
         while self.is_running:
             try:
@@ -278,8 +281,9 @@ class MonitoringService:
         self.is_running = False
         logger.info('ℹ️ Мониторинг остановлен')
         try:
-            if self._sla_task and not self._sla_task.done():
-                self._sla_task.cancel()
+            for task in (self._sla_task, self._panel_retry_task):
+                if task and not task.done():
+                    task.cancel()
         except Exception:
             pass
 
@@ -2881,6 +2885,56 @@ class MonitoringService:
             except Exception as e:
                 logger.error('Ошибка в SLA-цикле', error=e)
             await asyncio.sleep(interval_seconds)
+
+    async def _panel_retry_loop(self):
+        """Every two minutes sends the panel what it did not take while it was down."""
+        while self.is_running:
+            try:
+                async with AsyncSessionLocal() as db:
+                    await self._send_to_panel_again(db)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error('Ошибка повторной отправки в панель', error=e)
+            await asyncio.sleep(120)
+
+    async def _send_to_panel_again(self, db: AsyncSession) -> None:
+        now = datetime.now(UTC)
+        result = await db.execute(
+            select(Subscription)
+            .options(selectinload(Subscription.user))
+            .where(Subscription.panel_retry_since.is_not(None))
+            .order_by(Subscription.panel_retry_since.desc())
+        )
+        live = (SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIAL.value, SubscriptionStatus.LIMITED.value)
+        failed = 0
+        for subscription in result.scalars().all():
+            waiting = now - subscription.panel_retry_since
+            too_long = waiting > timedelta(days=3)
+            # Only working access is worth repeating: the panel ends an expired one by itself.
+            is_live = (
+                subscription.status in live
+                and subscription.end_date > now
+                and subscription.user.status == UserStatus.ACTIVE.value
+            )
+            if too_long or not is_live:
+                if is_live:
+                    logger.critical(
+                        'Панель три дня не принимает подписку, отправьте её вручную', subscription_id=subscription.id
+                    )
+                subscription.panel_retry_since = None
+                await db.commit()
+                continue
+            # The first half an hour at every pass, then about once an hour.
+            minutes = waiting.total_seconds() // 60
+            if minutes >= 30 and minutes % 60 > 2:
+                continue
+            if await self.subscription_service.create_remnawave_user(db, subscription):
+                logger.info('Панель приняла подписку при повторе', subscription_id=subscription.id)
+            else:
+                failed += 1
+                if failed == 3:  # the panel is still down, the rest would only wait for its timeouts
+                    break
 
     async def _log_monitoring_event(
         self, db: AsyncSession, event_type: str, message: str, data: dict[str, Any] = None, is_success: bool = True

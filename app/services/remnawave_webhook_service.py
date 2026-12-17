@@ -1122,14 +1122,18 @@ class RemnaWaveWebhookService:
         # урезанный трафик, срок до конца grace), а не параметры оплаченного тарифа.
         # Ни одно из них нельзя затягивать обратно в подписку — см. guard'ы ниже
         # для expire_at и status.
-        in_reserve_grace = getattr(subscription, 'reserve_access_granted_at', None) is not None
+        # То же, пока панель не приняла последнее изменение: правильные значения у бота.
+        bot_is_right = (
+            getattr(subscription, 'reserve_access_granted_at', None) is not None
+            or getattr(subscription, 'panel_retry_since', None) is not None
+        )
 
         # Sync traffic limit
         # ИСКЛЮЧЕНИЕ: во время grace panel trafficLimitBytes — это RESERVE_GRACE_TRAFFIC_GB,
         # а не лимит тарифа. Выдача grace сама вызывает user.modified, поэтому без этого
         # guard'а grace-лимит немедленно протекал в подписку и оставался в ней навсегда.
         traffic_limit_bytes = data.get('trafficLimitBytes')
-        if traffic_limit_bytes is not None and not in_reserve_grace:
+        if traffic_limit_bytes is not None and not bot_is_right:
             try:
                 new_limit_gb = int(traffic_limit_bytes) // (1024**3)
                 if subscription.traffic_limit_gb != new_limit_gb:
@@ -1165,7 +1169,7 @@ class RemnaWaveWebhookService:
             and (datetime.now(UTC) - subscription.updated_at).total_seconds() < _RENEWAL_RACE_GUARD_SECONDS
         )
         expire_at = data.get('expireAt')
-        if expire_at and not in_reserve_grace:
+        if expire_at and not bot_is_right:
             try:
                 parsed_dt = datetime.fromisoformat(expire_at.replace('Z', '+00:00'))
                 new_end_date = parsed_dt.astimezone(UTC)
@@ -1196,7 +1200,7 @@ class RemnaWaveWebhookService:
 
         # Sync status from panel
         panel_status = data.get('status')
-        if panel_status and not in_reserve_grace:
+        if panel_status and not bot_is_right:
             now = datetime.now(UTC)
             end_date = subscription.end_date
             if panel_status == 'ACTIVE' and end_date and end_date > now:

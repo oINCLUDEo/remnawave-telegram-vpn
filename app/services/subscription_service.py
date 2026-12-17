@@ -210,6 +210,7 @@ class SubscriptionService:
             validation_success = await self.validate_and_clean_subscription(db, subscription, user)
             if not validation_success:
                 logger.error('Ошибка валидации подписки для пользователя', _format_user_log=self._format_user_log(user))
+                await self._retry_later(db, subscription)
                 return None
 
             # Загружаем tariff заранее, чтобы избежать lazy loading в async контексте
@@ -258,6 +259,7 @@ class SubscriptionService:
                 if not settings.is_multi_tariff_enabled():
                     user.remnawave_uuid = updated_user.uuid
 
+                subscription.panel_retry_since = None
                 await db.commit()
 
                 logger.info('✅ Создан/обновлен RemnaWave пользователь для подписки', subscription_id=subscription.id)
@@ -268,10 +270,22 @@ class SubscriptionService:
 
         except RemnaWaveAPIError as e:
             logger.error('Ошибка RemnaWave API', error=e)
+            await self._retry_later(db, subscription)
             return None
         except Exception as e:
             logger.error('Ошибка создания RemnaWave пользователя', error=e)
+            await self._retry_later(db, subscription)
             return None
+
+    @staticmethod
+    async def _retry_later(db: AsyncSession, subscription: Subscription) -> None:
+        """The panel did not take the change: the monitoring loop will send it again."""
+        try:
+            if subscription.panel_retry_since is None:
+                subscription.panel_retry_since = datetime.now(UTC)
+                await db.commit()
+        except Exception as e:
+            logger.error('Не удалось запланировать повтор отправки в панель', error=e)
 
     async def _create_or_update_remnawave_user_multi(
         self,
@@ -490,6 +504,7 @@ class SubscriptionService:
                 remnawave_uuid = user.remnawave_uuid
             if not remnawave_uuid:
                 logger.error('RemnaWave UUID не найден для пользователя', user_id=subscription.user_id)
+                await self._retry_later(db, subscription)
                 return None
 
             # Загружаем tariff заранее, чтобы избежать lazy loading в async контексте
@@ -595,6 +610,7 @@ class SubscriptionService:
 
                 subscription.subscription_url = updated_user.subscription_url
                 subscription.subscription_crypto_link = updated_user.happ_crypto_link
+                subscription.panel_retry_since = None
                 await db.commit()
 
                 status_text = 'активным' if is_actually_active else 'истёкшим'
@@ -609,9 +625,11 @@ class SubscriptionService:
 
         except RemnaWaveAPIError as e:
             logger.error('Ошибка RemnaWave API', error=e)
+            await self._retry_later(db, subscription)
             return None
         except Exception as e:
             logger.error('Ошибка обновления RemnaWave пользователя', error=e)
+            await self._retry_later(db, subscription)
             return None
 
     @staticmethod
@@ -1108,6 +1126,10 @@ class SubscriptionService:
                             needs_cleanup = True
                 except Exception as api_error:
                     logger.error('❌ Ошибка проверки пользователя в панели', api_error=api_error)
+                    # Панель лежит или не ответила: это не значит, что человека в ней нет.
+                    # Ссылку и UUID не трогаем, иначе он останется без подключения.
+                    if getattr(api_error, 'status_code', None) not in (400, 404):
+                        return False
                     needs_cleanup = True
 
             if subscription.remnawave_short_uuid and not check_uuid:
