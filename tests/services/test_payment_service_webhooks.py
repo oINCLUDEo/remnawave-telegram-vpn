@@ -610,6 +610,9 @@ async def test_process_yookassa_webhook_success(monkeypatch: pytest.MonkeyPatch)
         }
     }
 
+    confirmed = {'status': 'succeeded', 'paid': True}
+    service.yookassa_service = SimpleNamespace(get_payment_info=AsyncMock(return_value=confirmed))
+
     result = await service.process_yookassa_webhook(fake_session, payload)
 
     assert result is True
@@ -913,6 +916,9 @@ async def test_process_yookassa_webhook_restores_missing_payment(
             'confirmation': {'confirmation_url': 'https://pay.example'},
         }
     }
+
+    confirmed = {'status': 'succeeded', 'paid': True, 'amount_value': 150.0, 'metadata': {'user_id': '21'}}
+    service.yookassa_service = SimpleNamespace(get_payment_info=AsyncMock(return_value=confirmed))
 
     result = await service.process_yookassa_webhook(fake_session, payload)
 

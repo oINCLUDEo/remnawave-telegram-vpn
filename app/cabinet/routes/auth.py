@@ -993,7 +993,20 @@ async def register_email(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail='This email is already linked to your account',
             )
-        # Offer account merge instead of blocking
+        # A merge moves the other account here, so its password is required, as at sign-in.
+        # An account without a password is merged through its own sign-in (Telegram, Google and so on).
+        if not existing_email_user.password_hash or not verify_password(
+            request.password, existing_email_user.password_hash
+        ):
+            logger.warning(
+                'Email register conflict: the password of the other account does not match',
+                current_user_id=user.id,
+                existing_user_id=existing_email_user.id,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This email belongs to another account. Enter that account's password to merge them.",
+            )
         logger.info(
             'Email register conflict: email already linked to another user, offering merge',
             current_user_id=user.id,

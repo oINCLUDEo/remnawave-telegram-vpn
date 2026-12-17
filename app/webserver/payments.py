@@ -393,9 +393,10 @@ def create_payment_router(bot: Bot, payment_service: PaymentService) -> APIRoute
         @router.post(settings.YOOKASSA_WEBHOOK_PATH)
         async def yookassa_webhook(request: Request) -> JSONResponse:
             header_ip_candidates = yookassa_webhook_module.collect_yookassa_ip_candidates(
-                request.headers.get('X-Forwarded-For'),
+                # разбор идёт с конца: X-Forwarded-For ставит наш прокси, остальные два может прислать кто угодно
                 request.headers.get('X-Real-IP'),
                 request.headers.get('Cf-Connecting-Ip'),
+                request.headers.get('X-Forwarded-For'),
             )
             remote_ip = request.client.host if request.client else None
             client_ip = yookassa_webhook_module.resolve_yookassa_ip(

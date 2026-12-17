@@ -209,9 +209,10 @@ class YooKassaWebhookHandler:
             logger.info('📥 Получен YooKassa webhook', method=request.method, path=request.path)
 
             header_ip_candidates = collect_yookassa_ip_candidates(
-                request.headers.get('X-Forwarded-For'),
+                # разбор идёт с конца: X-Forwarded-For ставит наш прокси, остальные два может прислать кто угодно
                 request.headers.get('X-Real-IP'),
                 request.headers.get('Cf-Connecting-Ip'),
+                request.headers.get('X-Forwarded-For'),
             )
             client_ip = resolve_yookassa_ip(
                 header_ip_candidates,

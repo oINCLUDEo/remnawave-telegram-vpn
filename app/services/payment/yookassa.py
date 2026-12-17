@@ -1376,17 +1376,26 @@ class YooKassaPaymentMixin:
                     exc_info=True,
                 )
 
-        if remote_data:
-            previous_status = event_object.get('status')
-            event_object = self._merge_remote_yookassa_payload(event_object, remote_data)
-            if previous_status and event_object.get('status') != previous_status:
-                logger.info(
-                    'Статус платежа YooKassa скорректирован по данным API: →',
-                    yookassa_payment_id=yookassa_payment_id,
-                    previous_status=previous_status,
-                    event_object=event_object.get('status'),
-                )
-            event['object'] = event_object
+        # ЮKassa не подписывает уведомления: верим только её ответу, а не телу запроса.
+        # Нет ответа – отказ, ЮKassa повторит уведомление, а платёж найдёт и автопроверка.
+        if not remote_data:
+            logger.warning(
+                'Webhook YooKassa отклонён: платёж не подтверждён ответом API',
+                yookassa_payment_id=yookassa_payment_id,
+                payload_status=event_object.get('status'),
+            )
+            return False
+
+        previous_status = event_object.get('status')
+        event_object = self._merge_remote_yookassa_payload(event_object, remote_data)
+        if previous_status and event_object.get('status') != previous_status:
+            logger.info(
+                'Статус платежа YooKassa скорректирован по данным API: →',
+                yookassa_payment_id=yookassa_payment_id,
+                previous_status=previous_status,
+                event_object=event_object.get('status'),
+            )
+        event['object'] = event_object
 
         payment_module = import_module('app.services.payment_service')
 
