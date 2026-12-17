@@ -3324,28 +3324,7 @@ async def confirm_tariff_switch(
         except Exception as e:
             logger.error('Ошибка обновления Remnawave при переключении тарифа', error=e)
 
-        # Гарантированный сброс устройств при смене тарифа
         await db.refresh(db_user)
-        _reset_uuid = (
-            subscription.remnawave_uuid
-            if settings.is_multi_tariff_enabled() and subscription.remnawave_uuid
-            else db_user.remnawave_uuid
-        )
-        if settings.is_multi_tariff_enabled() and not getattr(subscription, 'remnawave_uuid', None):
-            logger.warning(
-                'Multi-tariff: subscription missing remnawave_uuid, using user fallback',
-                subscription_id=getattr(subscription, 'id', None),
-            )
-        if _reset_uuid:
-            try:
-                from app.services.remnawave_service import RemnaWaveService
-
-                service = RemnaWaveService()
-                async with service.get_api_client() as api:
-                    await api.reset_user_devices(_reset_uuid)
-                    logger.info('🔧 Сброшены устройства при смене тарифа для user_id', db_user_id=db_user.id)
-            except Exception as e:
-                logger.error('Ошибка сброса устройств при смене тарифа', error=e)
 
         # Создаем транзакцию
         await create_transaction(
@@ -3545,28 +3524,7 @@ async def confirm_daily_tariff_switch(
         except Exception as e:
             logger.error('Ошибка обновления Remnawave', error=e)
 
-        # Гарантированный сброс устройств при смене тарифа
         await db.refresh(db_user)
-        _reset_uuid_daily = (
-            subscription.remnawave_uuid
-            if settings.is_multi_tariff_enabled() and subscription.remnawave_uuid
-            else db_user.remnawave_uuid
-        )
-        if settings.is_multi_tariff_enabled() and not getattr(subscription, 'remnawave_uuid', None):
-            logger.warning(
-                'Multi-tariff: subscription missing remnawave_uuid, using user fallback',
-                subscription_id=getattr(subscription, 'id', None),
-            )
-        if _reset_uuid_daily:
-            try:
-                from app.services.remnawave_service import RemnaWaveService
-
-                service = RemnaWaveService()
-                async with service.get_api_client() as api:
-                    await api.reset_user_devices(_reset_uuid_daily)
-                    logger.info('🔧 Сброшены устройства при смене на суточный тариф для user_id', db_user_id=db_user.id)
-            except Exception as e:
-                logger.error('Ошибка сброса устройств при смене тарифа', error=e)
 
         # Создаем транзакцию
         await create_transaction(
@@ -4350,9 +4308,8 @@ async def confirm_instant_switch(
         except Exception as e:
             logger.error('Ошибка обновления Remnawave при мгновенном переключении', error=e)
 
-        # Гарантированный сброс устройств при смене тарифа
         await db.refresh(db_user)
-        _reset_uuid_instant = (
+        _panel_uuid_instant = (
             subscription.remnawave_uuid
             if settings.is_multi_tariff_enabled() and subscription.remnawave_uuid
             else db_user.remnawave_uuid
@@ -4362,21 +4319,9 @@ async def confirm_instant_switch(
                 'Multi-tariff: subscription missing remnawave_uuid, using user fallback',
                 subscription_id=getattr(subscription, 'id', None),
             )
-        if _reset_uuid_instant:
-            try:
-                from app.services.remnawave_service import RemnaWaveService
 
-                service = RemnaWaveService()
-                async with service.get_api_client() as api:
-                    await api.reset_user_devices(_reset_uuid_instant)
-                    logger.info(
-                        '🔧 Сброшены устройства при мгновенном переключении тарифа для user_id', db_user_id=db_user.id
-                    )
-            except Exception as e:
-                logger.error('Ошибка сброса устройств при переключении тарифа', error=e)
-
-        if lift_limited and _reset_uuid_instant:
-            await SubscriptionService().enable_remnawave_user(_reset_uuid_instant)
+        if lift_limited and _panel_uuid_instant:
+            await SubscriptionService().enable_remnawave_user(_panel_uuid_instant)
 
         # Создаем транзакцию если была оплата
         if is_upgrade and upgrade_cost > 0:

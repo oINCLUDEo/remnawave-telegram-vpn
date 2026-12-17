@@ -456,8 +456,7 @@ async def confirm_change_devices(
                             (
                                 '\n⚠️ <b>Внимание!</b>\n'
                                 'У вас подключено {connected} устройств.\n'
-                                'При уменьшении лимита до {new} все устройства будут сброшены.\n'
-                                'Вам нужно будет заново подключить нужные устройства.\n'
+                                'Останется {new}. Отключатся те, которыми вы дольше всего не пользовались.\n'
                             ),
                         ).format(connected=connected_count, new=new_devices_count)
         except Exception as e:
@@ -670,46 +669,13 @@ async def execute_change_devices(
         if remnawave_uuid and subscription.status == 'active':
             await subscription_service.enable_remnawave_user(remnawave_uuid)
 
-        # При уменьшении лимита - удалить лишние устройства (последние подключённые)
+        # При уменьшении лимита убираем лишние устройства: те, которыми дольше всего не пользовались
         devices_reset_count = 0
         if new_devices_count < current_devices and remnawave_uuid:
             try:
                 service = RemnaWaveService()
                 async with service.get_api_client() as api:
-                    response = await api._make_request('GET', f'/api/hwid/devices/{remnawave_uuid}')
-                    if response and 'response' in response:
-                        devices_list = response['response'].get('devices', [])
-                        connected_count = len(devices_list)
-
-                        # Если подключённых устройств больше чем новый лимит - удалить лишние
-                        if connected_count > new_devices_count:
-                            devices_to_remove = connected_count - new_devices_count
-                            logger.info(
-                                '🔧 Удаление лишних устройств при уменьшении лимита: подключено новый лимит удаляем',
-                                connected_count=connected_count,
-                                new_devices_count=new_devices_count,
-                                devices_to_remove=devices_to_remove,
-                            )
-
-                            # Сортируем по дате (последние в конце) и удаляем последние
-                            sorted_devices = sorted(
-                                devices_list,
-                                key=lambda d: d.get('updatedAt') or d.get('createdAt') or '',
-                            )
-                            devices_to_delete = sorted_devices[-devices_to_remove:]
-
-                            for device in devices_to_delete:
-                                device_hwid = device.get('hwid')
-                                if device_hwid:
-                                    try:
-                                        delete_data = {'userUuid': remnawave_uuid, 'hwid': device_hwid}
-                                        await api._make_request('POST', '/api/hwid/devices/delete', data=delete_data)
-                                        devices_reset_count += 1
-                                        logger.info('✅ Удалено устройство', device_hwid=device_hwid)
-                                    except Exception as del_error:
-                                        logger.error(
-                                            'Ошибка удаления устройства', device_hwid=device_hwid, del_error=del_error
-                                        )
+                    devices_reset_count = await api.trim_user_devices(remnawave_uuid, new_devices_count)
             except Exception as reset_error:
                 logger.error('Ошибка удаления устройств при уменьшении лимита', reset_error=reset_error)
 

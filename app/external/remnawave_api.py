@@ -1218,6 +1218,25 @@ class RemnaWaveAPI:
             logger.error('Ошибка при сбросе устройств', error=e)
             return False
 
+    async def trim_user_devices(self, user_uuid: str, limit: int | None) -> int:
+        """Remove only the devices that do not fit the limit, the longest unused first."""
+        if not limit or limit <= 0:
+            return 0
+        try:
+            devices = (await self.get_user_devices_all(user_uuid)).get('devices', [])
+            if len(devices) <= limit:
+                return 0
+            devices.sort(key=lambda d: d.get('updatedAt') or d.get('createdAt') or '')
+            removed = 0
+            for device in devices[: len(devices) - limit]:
+                if device.get('hwid') and await self.remove_device(user_uuid, device['hwid']):
+                    removed += 1
+            logger.info('Удалены устройства сверх лимита', user_uuid=user_uuid, limit=limit, removed=removed)
+            return removed
+        except Exception as e:
+            logger.error('Ошибка удаления устройств сверх лимита', user_uuid=user_uuid, error=e)
+            return 0
+
     async def remove_device(self, user_uuid: str, device_hwid: str) -> bool:
         try:
             delete_data = {'userUuid': user_uuid, 'hwid': device_hwid}
