@@ -12,7 +12,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 import structlog
-from fastapi import Depends, FastAPI, Request
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import BufferedInputFile
+from fastapi import Depends, FastAPI, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -31,19 +33,37 @@ from app.database.crud.device_name import (
     set_device_name,
 )
 from app.database.crud.tariff import get_tariffs_for_user
+from app.database.crud.ticket import TicketCRUD, TicketMessageCRUD
 from app.database.crud.user import get_user_by_id
 from app.database.database import AsyncSessionLocal
-from app.database.models import AppDevice, Subscription, SubscriptionStatus, Tariff, User, UserStatus
+from app.database.models import (
+    AppDevice,
+    Subscription,
+    SubscriptionStatus,
+    Tariff,
+    Ticket,
+    TicketMessage,
+    TicketStatus,
+    User,
+    UserStatus,
+)
+from app.handlers.text_intents import STALE_ANSWER_DAYS, _ticket_title
+from app.handlers.tickets import notify_admins_about_new_ticket, notify_admins_about_ticket_reply
+from app.services.admin_notification_service import AdminNotificationService, NotificationCategory
 from app.services.app_login_service import APP_LOGIN_PREFIX, APP_LOGIN_TTL, check_attempt, start_attempt
+from app.services.maintenance_service import maintenance_service
 from app.services.pricing_engine import pricing_engine
 from app.services.remnawave_service import RemnaWaveService
 from app.services.subscription_service import next_traffic_reset_at
-from app.utils.cache import RateLimitCache
+from app.utils.cache import RateLimitCache, cache, cache_key
 
 
 logger = structlog.get_logger(__name__)
 
 PANEL_TIMEOUT = 8  # seconds, the app itself waits for 10
+SUPPORT_MESSAGES = 100  # the latest ones, older are in the bot
+PICTURE_LIMIT = 10 * 1024 * 1024  # as much as Telegram takes for a photo
+PICTURE_TIMEOUT = 40  # seconds, the app waits for 60
 
 client_app = FastAPI(title='Ulya app API', version='1', docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -341,4 +361,161 @@ async def remove_device(device_id: str, me: Me, db: Db) -> dict[str, Any]:
             raise ApiError(503, 'try_later')
     await db.execute(delete(AppDevice).where(AppDevice.user_id == user.id, AppDevice.hwid == hwid))
     await db.commit()
+    return {}
+
+
+# ---------- support
+
+
+def _message(m: TicketMessage) -> dict[str, Any]:
+    return {
+        'id': m.id,
+        'from_support': m.is_from_admin,
+        'text': m.message_text,
+        'photo': bool(m.has_media) and m.media_type == 'photo',  # GET /support/picture/{id}
+        'file': bool(m.has_media) and m.media_type != 'photo',  # anything else is only in Telegram
+        'at': m.created_at,
+    }
+
+
+@client_app.get('/support')
+async def support(me: Me, db: Db, after: int = 0) -> dict[str, Any]:
+    """One conversation made of all the person's questions, those asked in the bot and in the cabinet included."""
+    user = me[1]
+    await _limit(str(user.id), 'support', 60, 60, fail_closed=False)
+    found = await db.scalars(
+        select(TicketMessage)
+        .join(TicketMessage.ticket)
+        .where(Ticket.user_id == user.id, TicketMessage.id > after)
+        .order_by(TicketMessage.id.desc())
+        .limit(SUPPORT_MESSAGES)
+    )
+    return {'messages': [_message(m) for m in reversed(found.all())]}
+
+
+@client_app.get('/support/picture/{ticket_message_id}')
+async def picture(ticket_message_id: int, me: Me, db: Db) -> Response:
+    """A picture from the person's own conversation. Telegram keeps the file."""
+    user = me[1]
+    await _limit(str(user.id), 'picture_get', 120, 600, fail_closed=False)
+    file_id = await db.scalar(
+        select(TicketMessage.media_file_id)
+        .join(TicketMessage.ticket)
+        .where(TicketMessage.id == ticket_message_id, Ticket.user_id == user.id, TicketMessage.media_type == 'photo')
+    )
+    if not file_id:
+        raise ApiError(404, 'not_found')
+    bot = maintenance_service._bot
+    if not bot:
+        raise ApiError(503, 'try_later')
+    async with asyncio.timeout(PICTURE_TIMEOUT):
+        content = (await bot.download(file_id)).read()
+    return Response(content, media_type='image/jpeg')  # Telegram turns every photo into this
+
+
+@client_app.put('/support/picture/{message_id}')
+async def keep_picture(
+    message_id: Annotated[str, Path(min_length=16, max_length=64)], request: Request, me: Me, db: Db
+) -> dict[str, Any]:
+    """The picture comes before its message, as raw bytes. The message then finds it by the same message_id."""
+    user_id = me[1].id
+    await _limit(str(user_id), 'picture_put', 20, 600)
+    if await TicketCRUD.is_user_globally_blocked(db, user_id):
+        raise ApiError(403, 'not_allowed')
+    await db.rollback()  # a slow upload must not hold a database connection
+    content = bytearray()
+    async for part in request.stream():
+        content += part
+        if len(content) > PICTURE_LIMIT:
+            raise ApiError(413, 'too_big')
+    if not content:
+        raise ApiError(400, 'bad_picture')  # Telegram would refuse it as «our side», and the app would retry forever
+    # Like in the cabinet: the admin chat, or else the first admin, stores the file, and we keep its id.
+    bot, group = maintenance_service._bot, settings.get_admin_notifications_chat_id()
+    chat_id = group or next(iter(settings.get_admin_ids()), None)
+    if not bot or not chat_id:
+        raise ApiError(503, 'try_later')
+    topic = AdminNotificationService(bot)._resolve_topic_id(NotificationCategory.TICKETS) if group else None
+    try:
+        async with asyncio.timeout(PICTURE_TIMEOUT):
+            sent = await bot.send_photo(
+                chat_id,
+                BufferedInputFile(bytes(content), 'ulya.png'),
+                message_thread_id=topic,
+                disable_notification=True,
+            )
+    except TelegramBadRequest as e:
+        logger.warning('Telegram refused a picture from the app', user_id=user_id, error=e)
+        # PHOTO_INVALID_DIMENSIONS, IMAGE_PROCESS_FAILED: the picture itself. Anything else is on our side, so try later.
+        bad = any(reason in str(e) for reason in ('PHOTO_', 'IMAGE_'))
+        raise (ApiError(400, 'bad_picture') if bad else ApiError(503, 'try_later')) from e
+    if not await cache.set(cache_key('app_picture', user_id, message_id), sent.photo[-1].file_id, 86400):
+        raise ApiError(503, 'try_later')
+    return {}
+
+
+class SupportMessage(BaseModel):
+    message_id: str = Field(min_length=16, max_length=64)  # made up by the app, so a repeated request adds nothing
+    text: str = Field(default='', max_length=4000)  # the app stops at 2000 letters, an emoji can be several
+    picture: bool = False  # already sent with the same message_id
+
+
+@client_app.post('/support')
+async def write_to_support(body: SupportMessage, me: Me, db: Db) -> dict[str, Any]:
+    """The message goes into the open question or starts a new one, like «Отправить в поддержку» in the bot."""
+    user, text = me[1], body.text.strip()
+    sent = cache_key('app_support', user.id, body.message_id)
+    if (message_id := await cache.get(sent)) and (message := await db.get(TicketMessage, message_id)):
+        return {'message': _message(message)}
+    await _limit(str(user.id), 'support_write', 20, 600)
+    file_id = await cache.get(cache_key('app_picture', user.id, body.message_id)) if body.picture else None
+    if body.picture and not file_id:
+        raise ApiError(409, 'no_picture')  # the app sends it again
+    if not text and not file_id:
+        raise ApiError(400, 'bad_request')
+    if await TicketCRUD.is_user_globally_blocked(db, user.id):
+        raise ApiError(403, 'not_allowed')
+
+    active = [TicketStatus.OPEN.value, TicketStatus.ANSWERED.value, TicketStatus.PENDING.value]
+    ticket = next(iter(await TicketCRUD.get_user_tickets_by_statuses(db, user.id, active, limit=1)), None)
+    if ticket and ticket.is_user_reply_blocked:
+        raise ApiError(403, 'not_allowed')  # as in the bot: support closed this question for replies
+    if ticket and ticket.is_answered and ticket.updated_at < datetime.now(UTC) - timedelta(days=STALE_ANSWER_DAYS):
+        await TicketCRUD.close_ticket(db, ticket.id)  # answered days ago: this is about something else
+        ticket = None
+
+    media = {'media_type': 'photo', 'media_file_id': file_id, 'media_caption': text or None} if file_id else {}
+    if added := ticket is not None:
+        message = await TicketMessageCRUD.add_message(db, ticket.id, user.id, text, **media)
+    else:
+        ticket = await TicketCRUD.create_ticket(db, user.id, _ticket_title(text) or 'Скриншот', text, **media)
+        message = await TicketMessageCRUD.get_first_message(db, ticket.id)
+    # Remembered before Telegram is told: that can be slow, and the app would send the message again.
+    await cache.set(sent, message.id, 86400)
+    if added:
+        await notify_admins_about_ticket_reply(
+            ticket, text, db, media_file_id=file_id, media_type=media.get('media_type')
+        )
+    else:
+        await notify_admins_about_new_ticket(ticket, db)
+    return {'message': _message(message)}
+
+
+class Report(BaseModel):
+    text: str = Field(min_length=1, max_length=300_000)  # the app has already removed addresses and site names
+
+
+@client_app.post('/report')
+async def report(body: Report, me: Me) -> dict[str, Any]:
+    """A trouble report goes to the admin chat. 503 tells the app to try again later."""
+    user = me[1]
+    await _limit(str(user.id), 'report', 5, 3600)
+    bot = maintenance_service._bot
+    try:
+        async with asyncio.timeout(PANEL_TIMEOUT):
+            sent = bool(bot) and await AdminNotificationService(bot).send_app_report(user, body.text)
+    except TimeoutError:
+        sent = False
+    if not sent:
+        raise ApiError(503, 'try_later')
     return {}

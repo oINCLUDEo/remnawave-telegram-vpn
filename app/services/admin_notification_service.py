@@ -2052,6 +2052,31 @@ class AdminNotificationService:
             # Fallback: отправляем хотя бы текст
             return await self._send_message(text, reply_markup=keyboard, category=NotificationCategory.TICKETS)
 
+    async def send_app_report(self, user: User, text: str) -> bool:
+        """Отчёт о неполадке из приложения Ulya: файлом в топик тикетов, в подписи кто прислал и главное из отчёта."""
+        if not self._is_enabled():
+            return False
+        short = text.replace('\r\n', '\n').partition('КОРОТКО\n')[2].partition('\n\n')[0][:600]
+        name = self._get_user_display(user)
+        if user.telegram_id:
+            name = f'<a href="tg://user?id={user.telegram_id}">{name}</a>'
+        if user.username:
+            name += f' @{html.escape(user.username)}'
+        message_kwargs: dict[str, Any] = {
+            'chat_id': self.chat_id,
+            'document': types.BufferedInputFile(text.encode(), f'ulya-{user.id}.txt'),
+            'caption': f'🛠 <b>Отчёт из приложения</b>\n{name}, {self._get_user_identifier_display(user)}\n\n{html.escape(short)}',
+            'parse_mode': 'HTML',
+        }
+        if thread_id := self._resolve_topic_id(NotificationCategory.TICKETS):
+            message_kwargs['message_thread_id'] = thread_id
+        try:
+            await self.bot.send_document(**message_kwargs)
+            return True
+        except Exception as e:
+            logger.error('Отчёт из приложения не отправился', user_id=user.id, error=e)
+            return False
+
     async def send_suspicious_traffic_notification(self, message: str, bot: Bot, topic_id: int | None = None) -> bool:
         """
         Отправляет уведомление о подозрительной активности трафика
