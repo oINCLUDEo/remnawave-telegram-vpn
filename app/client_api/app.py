@@ -492,13 +492,19 @@ async def write_to_support(body: SupportMessage, me: Me, db: Db) -> dict[str, An
         message = await TicketMessageCRUD.get_first_message(db, ticket.id)
     # Remembered before Telegram is told: that can be slow, and the app would send the message again.
     await cache.set(sent, message.id, 86400)
-    if added:
-        await notify_admins_about_ticket_reply(
-            ticket, text, db, media_file_id=file_id, media_type=media.get('media_type')
-        )
-    else:
-        await notify_admins_about_new_ticket(ticket, db)
+    asyncio.create_task(_tell_admins(ticket, added, text, file_id), name=f'app-support-{message.id}')
     return {'message': _message(message)}
+
+
+async def _tell_admins(ticket: Ticket, added: bool, text: str, file_id: str | None) -> None:
+    """After the app got its answer: the person does not wait for the admin chat. Own session, as in admin_tariffs."""
+    async with AsyncSessionLocal() as db:  # both notifications catch their own errors
+        if added:
+            await notify_admins_about_ticket_reply(
+                ticket, text, db, media_file_id=file_id, media_type='photo' if file_id else None
+            )
+        else:
+            await notify_admins_about_new_ticket(ticket, db)
 
 
 class Report(BaseModel):
