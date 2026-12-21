@@ -25,9 +25,12 @@ class TicketCRUD:
         media_type: str | None = None,
         media_file_id: str | None = None,
         media_caption: str | None = None,
+        from_app: bool = False,
     ) -> Ticket:
         """Создать новый тикет с первым сообщением"""
-        ticket = Ticket(user_id=user_id, title=title, status=TicketStatus.OPEN.value, priority=priority)
+        ticket = Ticket(
+            user_id=user_id, title=title, status=TicketStatus.OPEN.value, priority=priority, from_app=from_app
+        )
         db.add(ticket)
         await db.flush()  # Получаем ID тикета
 

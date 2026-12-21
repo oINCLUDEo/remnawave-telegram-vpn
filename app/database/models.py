@@ -2627,6 +2627,8 @@ class Ticket(Base):
     closed_at = Column(AwareDateTime(), nullable=True)
     # SLA reminders
     last_sla_reminder_at = Column(AwareDateTime(), nullable=True)
+    # Started in the Ulya app: its greeting there tells that the app sends its own report
+    from_app = Column(Boolean, default=False, nullable=False, server_default='false')
 
     # Связи
     user = relationship('User', backref='tickets')

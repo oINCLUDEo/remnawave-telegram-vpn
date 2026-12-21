@@ -367,9 +367,11 @@ async def remove_device(device_id: str, me: Me, db: Db) -> dict[str, Any]:
 # ---------- support
 
 
-def _message(m: TicketMessage) -> dict[str, Any]:
+def _message(m: TicketMessage, t: Ticket) -> dict[str, Any]:
     return {
         'id': m.id,
+        'ticket_id': t.id,  # where one question ends and the next begins: the app greets at each
+        'started_in_app': t.from_app,  # the app's greeting promised its report; in the bot there was none
         'from_support': m.is_from_admin,
         'text': m.message_text,
         'photo': bool(m.has_media) and m.media_type == 'photo',  # GET /support/picture/{id}
@@ -383,14 +385,26 @@ async def support(me: Me, db: Db, after: int = 0) -> dict[str, Any]:
     """One conversation made of all the person's questions, those asked in the bot and in the cabinet included."""
     user = me[1]
     await _limit(str(user.id), 'support', 60, 60, fail_closed=False)
-    found = await db.scalars(
-        select(TicketMessage)
+    found = await db.execute(
+        select(TicketMessage, Ticket)
         .join(TicketMessage.ticket)
         .where(Ticket.user_id == user.id, TicketMessage.id > after)
         .order_by(TicketMessage.id.desc())
         .limit(SUPPORT_MESSAGES)
     )
-    return {'messages': [_message(m) for m in reversed(found.all())]}
+    ticket, stale = await _question(db, user.id)
+    return {
+        'messages': [_message(m, t) for m, t in reversed(found.all())],
+        'current_ticket_id': ticket.id if ticket and not stale else None,  # null: the next message starts a new one
+    }
+
+
+async def _question(db: AsyncSession, user_id: int) -> tuple[Ticket | None, bool]:
+    """The question a new message goes into, and whether support answered it days ago: then a new one starts."""
+    active = [TicketStatus.OPEN.value, TicketStatus.ANSWERED.value, TicketStatus.PENDING.value]
+    ticket = next(iter(await TicketCRUD.get_user_tickets_by_statuses(db, user_id, active, limit=1)), None)
+    days_ago = datetime.now(UTC) - timedelta(days=STALE_ANSWER_DAYS)
+    return ticket, bool(ticket and ticket.is_answered and ticket.updated_at < days_ago)
 
 
 @client_app.get('/support/picture/{ticket_message_id}')
@@ -466,7 +480,7 @@ async def write_to_support(body: SupportMessage, me: Me, db: Db) -> dict[str, An
     user, text = me[1], body.text.strip()
     sent = cache_key('app_support', user.id, body.message_id)
     if (message_id := await cache.get(sent)) and (message := await db.get(TicketMessage, message_id)):
-        return {'message': _message(message)}
+        return {'message': _message(message, await db.get(Ticket, message.ticket_id))}
     await _limit(str(user.id), 'support_write', 20, 600)
     file_id = await cache.get(cache_key('app_picture', user.id, body.message_id)) if body.picture else None
     if body.picture and not file_id:
@@ -476,11 +490,10 @@ async def write_to_support(body: SupportMessage, me: Me, db: Db) -> dict[str, An
     if await TicketCRUD.is_user_globally_blocked(db, user.id):
         raise ApiError(403, 'not_allowed')
 
-    active = [TicketStatus.OPEN.value, TicketStatus.ANSWERED.value, TicketStatus.PENDING.value]
-    ticket = next(iter(await TicketCRUD.get_user_tickets_by_statuses(db, user.id, active, limit=1)), None)
+    ticket, stale = await _question(db, user.id)
     if ticket and ticket.is_user_reply_blocked:
         raise ApiError(403, 'not_allowed')  # as in the bot: support closed this question for replies
-    if ticket and ticket.is_answered and ticket.updated_at < datetime.now(UTC) - timedelta(days=STALE_ANSWER_DAYS):
+    if stale:
         await TicketCRUD.close_ticket(db, ticket.id)  # answered days ago: this is about something else
         ticket = None
 
@@ -488,12 +501,14 @@ async def write_to_support(body: SupportMessage, me: Me, db: Db) -> dict[str, An
     if added := ticket is not None:
         message = await TicketMessageCRUD.add_message(db, ticket.id, user.id, text, **media)
     else:
-        ticket = await TicketCRUD.create_ticket(db, user.id, _ticket_title(text) or 'Скриншот', text, **media)
+        ticket = await TicketCRUD.create_ticket(
+            db, user.id, _ticket_title(text) or 'Скриншот', text, from_app=True, **media
+        )
         message = await TicketMessageCRUD.get_first_message(db, ticket.id)
     # Remembered before Telegram is told: that can be slow, and the app would send the message again.
     await cache.set(sent, message.id, 86400)
     asyncio.create_task(_tell_admins(ticket, added, text, file_id), name=f'app-support-{message.id}')
-    return {'message': _message(message)}
+    return {'message': _message(message, ticket)}
 
 
 async def _tell_admins(ticket: Ticket, added: bool, text: str, file_id: str | None) -> None:
