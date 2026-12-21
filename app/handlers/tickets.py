@@ -135,7 +135,7 @@ async def handle_ticket_title_input(message: types.Message, state: FSMContext, d
     await state.update_data(title=title)
 
     texts = get_texts(db_user.language)
-    text_val = texts.t('TICKET_MESSAGE_INPUT', 'Опишите проблему (до 500 символов) или отправьте фото с подписью:')
+    text_val = texts.t('TICKET_MESSAGE_INPUT', 'Опишите проблему или отправьте фото с подписью:')
     await _edit_or_send(message, prompt_chat_id, prompt_message_id, text_val, db_user.language)
 
     await state.set_state(TicketStates.waiting_for_message)
@@ -184,9 +184,6 @@ async def handle_ticket_message_input(message: types.Message, state: FSMContext,
     """Обработать ввод сообщения тикета и создать тикет"""
     # Поддержка фото: если прислали фото с подписью — берём caption, сохраняем file_id
     message_text = (message.text or message.caption or '').strip()
-    # Ограничим длину текста описания тикета, чтобы избежать проблем с caption/рендером
-    if len(message_text) > 500:
-        message_text = message_text[:500]
     media_type = None
     media_file_id = None
     media_caption = None
@@ -781,11 +778,7 @@ async def handle_ticket_reply(message: types.Message, state: FSMContext, db_user
 
     """Обработать ответ на тикет"""
     # Поддержка фото для ответа пользователя
-    # Ограничение ответа пользователя 500 символов
     reply_text = (message.text or message.caption or '').strip()
-    # Строже режем до 400, чтобы учесть форматирование/смайлы
-    if len(reply_text) > 400:
-        reply_text = reply_text[:400]
     media_type = None
     media_file_id = None
     media_caption = None

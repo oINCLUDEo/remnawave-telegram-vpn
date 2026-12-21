@@ -432,8 +432,6 @@ async def handle_admin_ticket_reply(message: types.Message, state: FSMContext, d
     """Обработать ответ админа на тикет"""
     # Поддержка фото вложений в ответе админа
     reply_text = (message.text or message.caption or '').strip()
-    if len(reply_text) > 400:
-        reply_text = reply_text[:400]
     media_type = None
     media_file_id = None
     media_caption = None
