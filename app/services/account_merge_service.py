@@ -15,6 +15,7 @@ from app.database.models import (
     AdminRole,
     AdvertisingCampaign,
     AdvertisingCampaignRegistration,
+    AppOrder,
     BroadcastHistory,
     ButtonClickLog,
     CabinetRefreshToken,
@@ -835,6 +836,7 @@ async def execute_merge(
 
     # 10k. Переназначение tickets, ticket_messages, ticket_notifications
     await db.execute(update(Ticket).where(Ticket.user_id == secondary.id).values(user_id=primary.id))
+    await db.execute(update(AppOrder).where(AppOrder.user_id == secondary.id).values(user_id=primary.id))
     await db.execute(update(TicketMessage).where(TicketMessage.user_id == secondary.id).values(user_id=primary.id))
     await db.execute(
         update(TicketNotification).where(TicketNotification.user_id == secondary.id).values(user_id=primary.id)

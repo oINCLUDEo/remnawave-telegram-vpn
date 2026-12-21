@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import structlog
@@ -11,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from app.cabinet.routes import router as cabinet_router
 from app.client_api.app import client_app
 from app.config import settings
+from app.services.app_order_service import watch_orders
 from app.services.disposable_email_service import disposable_email_service
 from app.services.payment_service import PaymentService
 from app.webapi.app import create_web_api_app
@@ -185,6 +187,14 @@ def create_unified_app(
     @app.on_event('shutdown')
     async def stop_disposable_email_service() -> None:  # pragma: no cover - event hook
         await disposable_email_service.stop()
+
+    @app.on_event('startup')
+    async def start_app_orders() -> None:  # pragma: no cover - event hook
+        app.state.app_orders = asyncio.create_task(watch_orders())
+
+    @app.on_event('shutdown')
+    async def stop_app_orders() -> None:  # pragma: no cover - event hook
+        app.state.app_orders.cancel()
 
     app.mount('/app/v1', client_app)
 

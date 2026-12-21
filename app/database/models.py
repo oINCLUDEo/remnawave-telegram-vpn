@@ -3496,6 +3496,30 @@ class AppDevice(Base):
     created_at = Column(AwareDateTime(), server_default=func.now(), nullable=False)
 
 
+class AppOrder(Base):
+    """A renewal ordered in the Ulya app. How an order lives: app_order_service.py."""
+
+    __tablename__ = 'app_orders'
+
+    id = Column(String(36), primary_key=True)  # made up by the app, so a repeated request finds the same order
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    hwid = Column(String(128), nullable=False)
+    subscription_id = Column(Integer, ForeignKey('subscriptions.id', ondelete='SET NULL'), nullable=True)
+    tariff_id = Column(Integer, nullable=False)  # as it was when the person saw the price
+    days = Column(Integer, nullable=False)
+    price_kopeks = Column(Integer, nullable=False)
+    to_pay_kopeks = Column(Integer, nullable=False)  # through the bank, the rest comes from the balance
+    personal_discount = Column(Boolean, nullable=False)  # works once, so the order uses it up
+    status = Column(String(20), nullable=False)
+    reason = Column(String(20), nullable=True)
+    attempts = Column(Integer, nullable=False)
+    code = Column(String(16), nullable=False, unique=True)  # a short address of the invoice: the QR code reads easier
+    pay_url = Column(Text, nullable=True)
+    paid_until = Column(AwareDateTime(), nullable=True)
+    created_at = Column(AwareDateTime(), nullable=False)
+    expires_at = Column(AwareDateTime(), nullable=False)
+
+
 class DeviceName(Base):
     """The name a person gave their device, e.g. «Мамин телефон»."""
 

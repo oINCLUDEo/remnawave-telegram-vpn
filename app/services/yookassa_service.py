@@ -86,6 +86,7 @@ class YooKassaService:
         receipt_email: str | None = None,
         receipt_phone: str | None = None,
         return_url: str | None = None,
+        idempotence_key: str | None = None,
     ) -> dict[str, Any] | None:
         """Создает платеж в YooKassa"""
 
@@ -138,7 +139,7 @@ class YooKassaService:
                     builder.set_save_payment_method(True)
                 # Если не required — не устанавливаем, YooKassa покажет чекбокс
 
-            idempotence_key = str(uuid.uuid4())
+            idempotence_key = idempotence_key or str(uuid.uuid4())
             payment_request = builder.build()
 
             logger.info(

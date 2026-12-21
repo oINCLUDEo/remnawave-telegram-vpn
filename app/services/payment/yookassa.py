@@ -98,6 +98,7 @@ class YooKassaPaymentMixin:
         receipt_phone: str | None = None,
         metadata: dict[str, Any] | None = None,
         return_url: str | None = None,
+        idempotence_key: str | None = None,
     ) -> dict[str, Any] | None:
         """Создаёт обычный платёж в YooKassa и сохраняет локальную запись."""
         if not getattr(self, 'yookassa_service', None):
@@ -141,6 +142,7 @@ class YooKassaPaymentMixin:
                 receipt_email=receipt_email,
                 receipt_phone=receipt_phone,
                 return_url=return_url,
+                idempotence_key=idempotence_key,
             )
 
             if not yookassa_response or yookassa_response.get('error'):
@@ -842,6 +844,14 @@ class YooKassaPaymentMixin:
 
                     await db.commit()
 
+                    # Paid in the Ulya app for a renewal: before the notifications, the person is looking at the window.
+                    app_order_id = payment_metadata.get('app_order_id')
+                    renewed_in_app = False
+                    if app_order_id:
+                        from app.services.app_order_service import apply_order
+
+                        renewed_in_app = await apply_order(app_order_id)
+
                     # Emit deferred side-effects after atomic commit
                     try:
                         from app.database.crud.transaction import emit_transaction_side_effects
@@ -876,8 +886,8 @@ class YooKassaPaymentMixin:
 
                     await db.refresh(user)
 
-                    # Отправляем уведомления админам
-                    if getattr(self, 'bot', None):
+                    # Отправляем уведомления админам (о продлении из приложения скажет сам заказ)
+                    if getattr(self, 'bot', None) and not renewed_in_app:
                         try:
                             from app.services.admin_notification_service import (
                                 AdminNotificationService,
@@ -903,7 +913,7 @@ class YooKassaPaymentMixin:
                             )
 
                     # Для рекуррентных автоплатежей уведомления отправляет recurrent_payment_service
-                    if not is_recurrent_topup:
+                    if not is_recurrent_topup and not renewed_in_app:
                         # The saved cart goes first: when the top-up buys or renews the
                         # subscription, that message already says how much came in, and
                         # the general «Баланс пополнен» message is not sent on top of it.
@@ -912,7 +922,8 @@ class YooKassaPaymentMixin:
                         try:
                             from app.services.payment.common import send_cart_notification_after_topup
 
-                            topup_announced = await send_cart_notification_after_topup(
+                            # Money of an app order is not for the bot's cart, even when the order did not go through
+                            topup_announced = not app_order_id and await send_cart_notification_after_topup(
                                 user, payment.amount_kopeks, db, getattr(self, 'bot', None)
                             )
                         except Exception as e:

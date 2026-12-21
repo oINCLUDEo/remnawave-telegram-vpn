@@ -10,13 +10,14 @@ import secrets
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 import structlog
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import BufferedInputFile
 from fastapi import Depends, FastAPI, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
@@ -34,10 +35,11 @@ from app.database.crud.device_name import (
 )
 from app.database.crud.tariff import get_tariffs_for_user
 from app.database.crud.ticket import TicketCRUD, TicketMessageCRUD
-from app.database.crud.user import get_user_by_id
+from app.database.crud.user import get_user_by_id, lock_user_for_pricing
 from app.database.database import AsyncSessionLocal
 from app.database.models import (
     AppDevice,
+    AppOrder,
     Subscription,
     SubscriptionStatus,
     Tariff,
@@ -51,6 +53,15 @@ from app.handlers.text_intents import STALE_ANSWER_DAYS, _ticket_title
 from app.handlers.tickets import notify_admins_about_new_ticket, notify_admins_about_ticket_reply
 from app.services.admin_notification_service import AdminNotificationService, NotificationCategory
 from app.services.app_login_service import APP_LOGIN_PREFIX, APP_LOGIN_TTL, check_attempt, start_attempt
+from app.services.app_order_service import (
+    OPEN,
+    apply_order,
+    check_order,
+    create_order,
+    in_background,
+    make_invoice,
+    renewal_offers,
+)
 from app.services.maintenance_service import maintenance_service
 from app.services.pricing_engine import pricing_engine
 from app.services.remnawave_service import RemnaWaveService
@@ -281,7 +292,131 @@ async def state(me: Me, db: Db) -> dict[str, Any]:
         if sub and sub.traffic_limit_gb
         else None,
         'subscription': {'url': sub.subscription_url} if sub and sub.subscription_url else None,
+        'order': await _last_order(db, me[0]),
     }
+
+
+# ---------- paying for a renewal
+
+
+class NewOrder(BaseModel):
+    order_id: UUID
+    kind: Literal['renew']
+    days: int = Field(ge=1, le=3660)
+    price_kopeks: int = Field(ge=0)
+    to_pay_kopeks: int = Field(ge=0)
+
+
+def _renewable(user: User, sub: Subscription | None) -> bool:
+    return (
+        settings.is_yookassa_enabled()
+        and bool(sub and sub.tariff)
+        and _plan(user, sub, datetime.now(UTC))['action'] == 'renew'
+    )
+
+
+def _order(o: AppOrder) -> dict[str, Any]:
+    short = f'{settings.CABINET_URL.rstrip("/")}/api/app/v1/p/{o.code}' if settings.CABINET_URL else None
+    return {
+        'order_id': o.id,
+        'kind': 'renew',
+        'status': 'waiting' if o.status == 'created' else o.status,  # without pay_url the app repeats its request
+        'reason': o.reason,
+        'days': o.days,
+        'price_kopeks': o.price_kopeks,
+        'to_pay_kopeks': o.to_pay_kopeks,
+        'pay_url': o.pay_url,
+        'qr_url': short if o.pay_url else None,  # the same page, but the shorter the address, the easier the code reads
+        # In seconds: clocks on computers are often wrong.
+        'expires_in': max(0, int((o.expires_at - datetime.now(UTC)).total_seconds())),
+        'paid_until': o.paid_until,
+    }
+
+
+async def _last_order(db: AsyncSession, device: AppDevice) -> dict[str, Any] | None:
+    """What this device has not finished: the app was closed while the bank was thinking."""
+    order = await db.scalar(
+        select(AppOrder)
+        .where(
+            AppOrder.user_id == device.user_id,
+            AppOrder.hwid == device.hwid,
+            AppOrder.created_at > datetime.now(UTC) - timedelta(days=1),  # older news about the money help nobody
+        )
+        .order_by(AppOrder.created_at.desc())
+        .limit(1)
+    )
+    return _order(order) if order and order.status not in ('done', 'failed') else None
+
+
+@client_app.get('/plans')
+async def plans(me: Me, db: Db) -> dict[str, Any]:
+    """What can be paid for in the app: only more time on the person's own tariff yet. Nothing means «on the site»."""
+    user, sub = me[1], me[1].subscription
+    if not _renewable(user, sub):
+        return {'plans': []}
+    return {
+        'plans': [
+            {
+                'id': str(sub.tariff_id),
+                'current': True,
+                'devices': sub.device_limit,
+                'white_lists_gb': sub.traffic_limit_gb or None,
+                'offers': await renewal_offers(db, user, sub),
+            }
+        ]
+    }
+
+
+@client_app.post('/orders')
+async def new_order(body: NewOrder, me: Me, db: Db) -> dict[str, Any]:
+    """Safe to repeat with the same number: one order, one invoice."""
+    device, order_id = me[0], str(body.order_id)
+    await _limit(str(device.user_id), 'order', 30, 3600)
+    # Till the commit nobody else moves the balance or uses up the discount.
+    user = await lock_user_for_pricing(db, device.user_id)
+    order = await db.get(AppOrder, order_id)
+    if order:
+        if order.user_id != user.id:
+            raise ApiError(404, 'not_found')
+        if (order.days, order.price_kopeks, order.to_pay_kopeks) != (body.days, body.price_kopeks, body.to_pay_kopeks):
+            raise ApiError(409, 'order_id_reused')
+        await db.commit()  # lets the person go: ahead is a request to the bank
+    else:
+        sub = user.subscription
+        if not _renewable(user, sub):
+            raise ApiError(403, 'not_allowed')
+        offer = next((o for o in await renewal_offers(db, user, sub) if o['days'] == body.days), None)
+        if not offer or (offer['price_kopeks'], offer['to_pay_kopeks']) != (body.price_kopeks, body.to_pay_kopeks):
+            raise ApiError(409, 'price_changed')
+        order = await create_order(db, order_id, user, device.hwid, sub, offer)
+    if order.status in OPEN and not order.to_pay_kopeks:
+        await apply_order(order_id)
+    elif order.status == 'created':
+        await make_invoice(db, order, user)
+    await db.refresh(order)
+    return _order(order)
+
+
+@client_app.get('/orders/{order_id}')
+async def order_status(order_id: UUID, me: Me, db: Db) -> dict[str, Any]:
+    order = await db.get(AppOrder, str(order_id))
+    if not order or order.user_id != me[1].id:
+        raise ApiError(404, 'not_found')
+    unfinished = order.status in (*OPEN, 'paid')
+    if unfinished and not await RateLimitCache.is_ip_rate_limited(order.id, 'app_order_check', 1, 5):
+        # YooKassa's notification usually comes first. The check goes on by itself when the bank is slow.
+        await asyncio.wait({in_background(check_order(order.id))}, timeout=3)
+        await db.refresh(order)
+    return _order(order)
+
+
+@client_app.get('/p/{code}', dependencies=[Depends(anonymous)])
+async def pay_page(code: Annotated[str, Path(max_length=16)], db: Db) -> Response:
+    """The address in the QR code. A phone opens it, so a dead one answers with words."""
+    order = await db.scalar(select(AppOrder).where(AppOrder.code == code))
+    if order and order.status == 'waiting' and order.pay_url:
+        return RedirectResponse(order.pay_url, 302, headers={'Cache-Control': 'no-store'})
+    return PlainTextResponse('Этот код больше не действует. Нажмите «Продлить» в Ulya ещё раз.', 404)
 
 
 # ---------- devices

@@ -32,6 +32,7 @@ from app.database.models import (
     AdvertisingCampaign,
     AdvertisingCampaignRegistration,
     AppDevice,
+    AppOrder,
     BroadcastHistory,
     ButtonClickLog,
     CabinetRefreshToken,
@@ -237,6 +238,7 @@ class BackupService:
             CabinetRefreshToken,
             # --- Devices ---
             AppDevice,
+            AppOrder,
             DeviceName,
         ]
 

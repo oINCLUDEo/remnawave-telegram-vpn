@@ -1450,6 +1450,8 @@ class MonitoringService:
 
     async def _process_autopayments(self, db: AsyncSession):
         try:
+            from app.services.app_order_service import paying_now
+
             current_time = datetime.now(UTC)
 
             # Берём ACTIVE + недавно EXPIRED (middleware или check_and_update могли
@@ -1477,6 +1479,7 @@ class MonitoringService:
                         ),
                         Subscription.autopay_enabled == True,
                         Subscription.is_trial == False,
+                        Subscription.user_id.not_in(paying_now()),
                     )
                 )
             )
