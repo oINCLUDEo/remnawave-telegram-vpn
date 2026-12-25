@@ -38,6 +38,7 @@ from app.middlewares.channel_checker import (
     delete_pending_payload_from_redis,
     get_pending_payload_from_redis,
 )
+from app.services import gift_bag_service
 from app.services.admin_notification_service import AdminNotificationService
 from app.services.app_login_service import attempt_from_payload
 from app.services.campaign_service import AdvertisingCampaignService
@@ -638,6 +639,17 @@ async def cmd_start(message: types.Message, state: FSMContext, db: AsyncSession,
             return
         # A new person registers first, the question comes right after the welcome message.
 
+    # «Мешок»: /start meshok_{code}, a friend came by the card in a chat
+    if gift_bag_service.is_payload(start_parameter):
+        guest = db_user or await get_user_by_telegram_id(db, message.from_user.id)
+        # A new person is the owner's friend, so the usual invite code goes on instead.
+        start_parameter = await gift_bag_service.remember_guest(
+            db, message.from_user.id, start_parameter, known=bool(guest and guest.status != UserStatus.DELETED.value)
+        )
+        if data.pop('pending_start_payload', None):  # came back after the channel check, must not repeat
+            await state.set_data(data)
+            await delete_pending_payload_from_redis(message.from_user.id)
+
     # Handle web auth deep links: /start webauth_{token}
     if start_parameter and start_parameter.startswith('webauth_'):
         web_auth_token = start_parameter.removeprefix('webauth_')
@@ -826,6 +838,9 @@ async def cmd_start(message: types.Message, state: FSMContext, db: AsyncSession,
         if user:
             await _activate_pending_gift_after_registration(db, state, user, message.answer)
             await state.update_data(pending_gift_token=None)
+            if await gift_bag_service.open_for_guest(message.bot, user):
+                await state.clear()
+                return
             # Refresh user to pick up newly created subscriptions
             await db.refresh(user, attribute_names=['subscriptions'])
 
@@ -1536,6 +1551,11 @@ async def complete_registration_from_callback(callback: types.CallbackQuery, sta
 
     await state.clear()
 
+    if await gift_bag_service.open_for_guest(
+        callback.bot, user, with_consent=lambda text: _with_consent_line(text, user.language)
+    ):
+        return
+
     if campaign_message:
         try:
             await callback.message.answer(campaign_message)
@@ -1826,6 +1846,11 @@ async def complete_registration(message: types.Message, state: FSMContext, db: A
 
     await state.clear()
 
+    if await gift_bag_service.open_for_guest(
+        message.bot, user, with_consent=lambda text: _with_consent_line(text, user.language)
+    ):
+        return
+
     if campaign_message:
         try:
             await message.answer(campaign_message)
@@ -2002,6 +2027,18 @@ async def required_sub_channel_check(
                 show_alert=True,
             )
 
+        # «Мешок»: the bag is remembered, a new person goes on with the owner's invite code
+        if gift_bag_service.is_payload(pending_start_payload):
+            state_data.pop('pending_start_payload', None)
+            await delete_pending_payload_from_redis(query.from_user.id)
+            pending_start_payload = await gift_bag_service.remember_guest(
+                db,
+                query.from_user.id,
+                pending_start_payload,
+                known=bool(user and user.status != UserStatus.DELETED.value),
+            )
+            await state.set_data(state_data)
+
         # Подписка подтверждена - теперь удаляем payload и обрабатываем его
         if pending_start_payload:
             # Удаляем из FSM state
@@ -2089,7 +2126,9 @@ async def required_sub_channel_check(
             await delete_pending_payload_from_redis(query.from_user.id)
             logger.info('🗑️ CHANNEL CHECK: Redis payload удален после успешной проверки подписки')
 
-        if user and user.status != UserStatus.DELETED.value:
+        if user and user.status != UserStatus.DELETED.value and await gift_bag_service.open_for_guest(bot, user):
+            pass  # the days from the bag instead of the menu
+        elif user and user.status != UserStatus.DELETED.value:
             # Uses primary subscription (multi-tariff compatible via property)
 
             menu_text, keyboard = await build_main_menu(db, user)
@@ -2227,6 +2266,11 @@ async def required_sub_channel_check(
                     )
                 except Exception as e:
                     logger.error('Ошибка отправки сообщения о бонусе кампании', error=e)
+
+            if await gift_bag_service.open_for_guest(
+                bot, user, with_consent=lambda text: _with_consent_line(text, user.language)
+            ):
+                return
 
             # Показываем главное меню после создания пользователя
             # Uses primary subscription (multi-tariff compatible via property)

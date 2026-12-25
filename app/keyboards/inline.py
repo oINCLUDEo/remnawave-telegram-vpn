@@ -1432,7 +1432,11 @@ def get_autopay_notification_keyboard(subscription_id: int, language: str = DEFA
 
 
 def get_referral_keyboard(
-    language: str = DEFAULT_LANGUAGE, share_url: str | None = None, *, inline_share: bool = False
+    language: str = DEFAULT_LANGUAGE,
+    share_url: str | None = None,
+    *,
+    inline_share: bool = False,
+    extra_button: InlineKeyboardButton | None = None,
 ) -> InlineKeyboardMarkup:
     """ "Пригласить друга": sharing first, the rest in one row.
 
@@ -1441,6 +1445,7 @@ def get_referral_keyboard(
     button (handlers/referral.py, answer_invite_inline_query). Otherwise
     *share_url* is a ``t.me/share/url`` link with the user's referral link and
     a ready text. Without either the old "Создать приглашение" screen is offered.
+    *extra_button* goes above everything, for a campaign.
     """
     texts = get_texts(language)
     share_label = texts.t('REFERRAL_BTN_SHARE', '📤 Пригласить друга')
@@ -1467,6 +1472,9 @@ def get_referral_keyboard(
             InlineKeyboardButton(text=texts.t('REFERRAL_BTN_STATS', '📊 Доход'), callback_data='referral_analytics'),
         ],
     ]
+
+    if extra_button:
+        keyboard.insert(0, [extra_button])
 
     # Добавляем кнопку вывода, если включена
     if settings.is_referral_withdrawal_enabled():

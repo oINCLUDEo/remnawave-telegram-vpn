@@ -1,0 +1,800 @@
+"""«Мешок», the New Year campaign: 28 December 2026 – 10 January 2027.
+
+Everyone who pays gets one bag: 100 days of VPN for five friends. The owner throws it into any chat
+as a card (inline mode, like the usual invite), the first five who have never paid pull out a random share.
+Whoever connects brings the owner ten days.
+
+- The friend's days are a free period (``is_trial``) on a real tariff, so nobody counts these people as paying
+  and the usual free-period messages fit them. ``GiftBagShare.subscription_id`` tells them apart where it matters.
+- The friend is invited by the owner as with an ordinary invite, the bonuses for the first payment stay.
+- «Connected» is what the panel says: online after the share was taken. Its «first connection» event is no use,
+  it does not come again for those who had tried the VPN before.
+- All days go to the database together with ``panel_retry_since``: if the panel does not answer or the bot stops
+  halfway, the monitoring loop sends them again.
+- The words are in gift_bag_texts.py, the pictures in assets/gift_bag (0.jpg is the empty bag, 5.jpg the full one).
+"""
+
+import asyncio
+import json
+import secrets
+import time
+from collections import defaultdict
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import structlog
+from aiogram import BaseMiddleware, Bot
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.types import (
+    CallbackQuery,
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InlineQueryResultCachedPhoto,
+    InputMediaPhoto,
+    SwitchInlineQueryChosenChat,
+    TelegramObject,
+)
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.config import settings
+from app.database.crud.notification import clear_notifications
+from app.database.crud.server_squad import get_all_server_squads
+from app.database.crud.subscription import (
+    extend_subscription,
+    generate_unique_short_id,
+    restore_reserve_grace_if_active,
+)
+from app.database.crud.system_setting import get_setting_value, upsert_system_setting
+from app.database.crud.tariff import get_all_tariffs, get_tariff_by_id
+from app.database.crud.user import get_user_by_id, get_user_by_telegram_id
+from app.database.database import AsyncSessionLocal
+from app.database.models import (
+    GiftBag,
+    GiftBagCard,
+    GiftBagShare,
+    Subscription,
+    SubscriptionStatus,
+    Tariff,
+    User,
+    UserStatus,
+)
+from app.keyboards.icons import STYLE_PAY
+from app.localization.texts import get_texts
+from app.services import gift_bag_texts as words
+from app.services.subscription_service import SubscriptionService
+from app.utils.cache import cache
+from app.utils.formatters import format_human_date, format_time_left
+from app.utils.timezone import is_quiet_hours
+
+
+logger = structlog.get_logger(__name__)
+
+SHARES = (30, 25, 20, 15, 10)
+REWARD_DAYS = 10
+UNTIL = datetime(2027, 1, 10, 21, tzinfo=UTC)  # midnight in Moscow, 10 January is the last day
+REMIND_AFTER = timedelta(days=1)
+HURRY_FROM = UNTIL - timedelta(days=3)  # the last three days are named on the card
+
+START_PREFIX = 'meshok_'
+CALLBACK_PREFIX = 'meshok:'
+INLINE_QUERY = 'мешок'
+
+_PICTURES = Path(__file__).resolve().parents[2] / 'assets' / 'gift_bag'
+_PHOTOS_KEY = 'GIFT_BAG_PHOTOS'
+_LIVE = (SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIAL.value, SubscriptionStatus.LIMITED.value)
+
+_photo_ids: dict[str, str] = {}
+_panel_asked: dict[int, float] = {}  # share id → when the panel was last asked about it
+_mailing: asyncio.Task | None = None
+
+
+# ---------- pictures
+
+
+async def load_photos(db: AsyncSession) -> dict[str, str]:
+    """Telegram's ids of the six pictures. A card in someone else's chat can only show an uploaded picture."""
+    if not _photo_ids:
+        _photo_ids.update(json.loads(await get_setting_value(db, _PHOTOS_KEY) or '{}'))
+    return _photo_ids
+
+
+async def upload_photos(bot: Bot, db: AsyncSession, chat_id: int) -> None:
+    messages = await bot.send_media_group(
+        chat_id, [InputMediaPhoto(media=FSInputFile(_PICTURES / f'{left}.jpg')) for left in range(6)]
+    )
+    _photo_ids.clear()
+    _photo_ids.update({str(left): message.photo[-1].file_id for left, message in enumerate(messages)})
+    await upsert_system_setting(db, _PHOTOS_KEY, json.dumps(_photo_ids), 'Картинки новогоднего мешка')
+    await db.commit()
+
+
+def _photo(left: int) -> str | FSInputFile:
+    return _photo_ids.get(str(left)) or FSInputFile(_PICTURES / f'{left}.jpg')
+
+
+# ---------- the bag
+
+
+def is_over() -> bool:
+    return datetime.now(UTC) >= UNTIL
+
+
+async def _taken(db: AsyncSession, bag_id: int) -> list[tuple[GiftBagShare, str | None]]:
+    rows = await db.execute(
+        select(GiftBagShare, User.first_name)
+        .join(User, User.id == GiftBagShare.user_id)
+        .where(GiftBagShare.bag_id == bag_id)
+        .order_by(GiftBagShare.taken_at, GiftBagShare.id)
+    )
+    return [(share, name) for share, name in rows.all()]
+
+
+def _left(taken: list[tuple[GiftBagShare, str | None]]) -> list[int]:
+    gone = {share.days for share, _name in taken}
+    return [days for days in SHARES if days not in gone]
+
+
+async def _open_bag_of(db: AsyncSession, user_id: int) -> GiftBag | None:
+    """The person's bag, if there is still something to throw."""
+    if is_over():
+        return None
+    bag = await db.scalar(select(GiftBag).where(GiftBag.user_id == user_id, GiftBag.closed_at.is_(None)))
+    return bag if bag and _left(await _taken(db, bag.id)) else None
+
+
+async def has_open_bag(db: AsyncSession, user_id: int) -> bool:
+    return await _open_bag_of(db, user_id) is not None
+
+
+async def from_bag(db: AsyncSession, subscription_id: int) -> bool:
+    """Whether this subscription is days pulled out of a bag. Once paid for, it is an ordinary one."""
+    return bool(
+        await db.scalar(
+            select(GiftBagShare.id)
+            .join(Subscription, Subscription.id == GiftBagShare.subscription_id)
+            .where(GiftBagShare.subscription_id == subscription_id, Subscription.is_trial.is_(True))
+        )
+    )
+
+
+def throw_button(text: str = words.THROW_BUTTON) -> InlineKeyboardButton:
+    return InlineKeyboardButton(
+        text=text,
+        switch_inline_query_chosen_chat=SwitchInlineQueryChosenChat(
+            query=INLINE_QUERY, allow_user_chats=True, allow_group_chats=True
+        ),
+        style=STYLE_PAY,
+    )
+
+
+def _keyboard(*buttons: InlineKeyboardButton) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[button] for button in buttons])
+
+
+async def get_bag_tariff(db: AsyncSession) -> Tariff | None:
+    """The tariff whose days are in the bag: the one from the settings or the cheapest monthly one."""
+    if settings.GIFT_BAG_TARIFF_ID:
+        return await get_tariff_by_id(db, settings.GIFT_BAG_TARIFF_ID)
+    monthly = [
+        tariff for tariff in await get_all_tariffs(db) if not tariff.is_daily and (tariff.period_prices or {}).get('30')
+    ]
+    return min(monthly, key=lambda tariff: tariff.period_prices['30'], default=None)
+
+
+# ---------- the card in a chat
+
+
+async def _draw(
+    bot: Bot, db: AsyncSession, bag: GiftBag, card_id: str | None = None
+) -> tuple[int, str, InlineKeyboardMarkup]:
+    """How the bag looks now: the picture, the words, the button.
+
+    One bag may go to several chats, so a card names only those who came by it.
+    """
+    taken = await _taken(db, bag.id)
+    left = _left(taken)
+    results = [
+        (words.person(name) if card_id and share.card_id == card_id else words.SOMEONE, share.days)
+        for share, name in taken
+    ]
+    if left and not bag.closed_at and not is_over():
+        pull = InlineKeyboardButton(
+            text=words.PULL_BUTTON, callback_data=f'{CALLBACK_PREFIX}{bag.code}', style=STYLE_PAY
+        )
+        hurry = datetime.now(UTC) >= HURRY_FROM
+        return len(left), words.card(results, left, hurry=hurry), _keyboard(pull)
+
+    trial_days = await _trial_days(db)
+    if left:
+        text = words.card_closed(results, trial_days)
+    else:
+        thrown_at = await db.scalar(select(func.min(GiftBagCard.created_at)).where(GiftBagCard.bag_id == bag.id))
+        last = taken[-1][0].taken_at
+        text = words.card_empty(results, (last - (thrown_at or taken[0][0].taken_at)).total_seconds(), trial_days)
+    owner_code = await db.scalar(select(User.referral_code).where(User.id == bag.user_id))
+    link = settings.get_bot_referral_link(owner_code, (await bot.me()).username)
+    return 0, text, _keyboard(InlineKeyboardButton(text=words.TRIAL_BUTTON, url=link, style=STYLE_PAY))
+
+
+async def inline_card(bot: Bot, telegram_id: int) -> InlineQueryResultCachedPhoto | None:
+    """What the owner sends into a chat."""
+    async with AsyncSessionLocal() as db:
+        user = await get_user_by_telegram_id(db, telegram_id)
+        bag = await _open_bag_of(db, user.id) if user else None
+        if not bag or not await load_photos(db):
+            return None
+        left, caption, markup = await _draw(bot, db, bag)
+    return InlineQueryResultCachedPhoto(
+        id=f'meshok_{left}',
+        photo_file_id=_photo_ids[str(left)],
+        title=words.INLINE_TITLE,
+        caption=caption,
+        parse_mode='HTML',
+        reply_markup=markup,
+    )
+
+
+async def redraw(bot: Bot, bag_id: int) -> None:
+    """Every known card of the bag as it is now. What did not work out is left for the next tick."""
+    async with AsyncSessionLocal() as db:
+        bag = await db.get(GiftBag, bag_id)
+        if not bag:
+            return
+        bag.cards_stale = False  # before looking inside: a share pulled meanwhile marks the cards again
+        await db.commit()
+        if not await load_photos(db):
+            return
+        cards = (await db.scalars(select(GiftBagCard).where(GiftBagCard.bag_id == bag_id))).all()
+        for card in cards:
+            left, caption, markup = await _draw(bot, db, bag, card.inline_message_id)
+            try:
+                await bot.edit_message_media(
+                    media=InputMediaPhoto(media=_photo(left), caption=caption, parse_mode='HTML'),
+                    inline_message_id=card.inline_message_id,
+                    reply_markup=markup,
+                )
+            except TelegramBadRequest as error:
+                reason = str(error).lower()
+                if 'message_id_invalid' in reason or 'message to edit not found' in reason:
+                    await db.delete(card)  # the card was deleted from the chat
+                elif 'not modified' not in reason:
+                    logger.error('A gift bag card is not redrawn', bag_id=bag_id, error=error)
+            except TelegramAPIError as error:
+                logger.warning('A gift bag card will be redrawn later', bag_id=bag_id, error=error)
+                bag.cards_stale = True
+                break
+        await db.commit()
+
+
+async def _remember_card(db: AsyncSession, bag_id: int, inline_message_id: str) -> bool:
+    """True for a card the bot has not seen yet."""
+    if await db.get(GiftBagCard, inline_message_id):
+        return False
+    db.add(GiftBagCard(inline_message_id=inline_message_id, bag_id=bag_id))
+    try:
+        await db.commit()
+    except IntegrityError:  # two people pressed at once
+        await db.rollback()
+        return False
+    return True
+
+
+class GiftBagCardMiddleware(BaseMiddleware):
+    """Presses on the card in other people's chats, before the bot's own middlewares.
+
+    Those answer a stranger with «start with /start» or ask to join the channel; here a stranger is the guest.
+    """
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        if not isinstance(event, CallbackQuery) or not (event.data or '').startswith(CALLBACK_PREFIX):
+            return await handler(event, data)
+        try:
+            await _press(event)
+        except Exception as error:
+            logger.error('A press on a gift bag failed', telegram_id=event.from_user.id, error=error)
+            try:
+                await event.answer(words.BROKEN, show_alert=True)
+            except TelegramAPIError:
+                pass
+        return None
+
+
+async def _press(callback: CallbackQuery) -> None:
+    code = callback.data.removeprefix(CALLBACK_PREFIX)
+    async with AsyncSessionLocal() as db:
+        bag = await db.scalar(select(GiftBag).where(GiftBag.code == code))
+        bag_id = bag.id if bag else None
+        is_new = bool(
+            bag and callback.inline_message_id and await _remember_card(db, bag_id, callback.inline_message_id)
+        )
+        user = await get_user_by_telegram_id(db, callback.from_user.id)
+        refusal = await _refusal(db, code, None if user and user.status == UserStatus.DELETED.value else user)
+    if refusal:
+        await callback.answer(refusal, show_alert=True)
+    else:
+        # «Start» carries only the bag, and the names on the card depend on where the person came from.
+        await cache.set(f'gift_bag_card:{callback.from_user.id}', callback.inline_message_id, expire=timedelta(days=14))
+        username = (await callback.bot.me()).username
+        await callback.answer(url=f'https://t.me/{username}?start={START_PREFIX}{code}')
+    if is_new and bag_id:  # the card may have been thrown before the others pulled their days
+        await redraw(callback.bot, bag_id)
+
+
+# ---------- pulling a share
+
+
+def _live(subscription: Subscription) -> bool:
+    return subscription.status in _LIVE and bool(subscription.end_date) and subscription.end_date > datetime.now(UTC)
+
+
+async def _refusal(db: AsyncSession, code: str, user: User | None) -> str | None:
+    """Why this person gets nothing from this bag, or None. *user* is None for someone new to the bot."""
+    bag = await db.scalar(select(GiftBag).where(GiftBag.code == code))
+    if not bag or bag.closed_at or is_over():
+        return words.CLOSED
+    if user:
+        if bag.user_id == user.id:
+            return words.OWN_BAG
+        if share := await db.scalar(select(GiftBagShare).where(GiftBagShare.user_id == user.id)):
+            return words.pulled_before(share.days) if share.bag_id == bag.id else words.PULLED_ELSEWHERE
+        if any(_live(sub) and not sub.is_trial for sub in user.subscriptions):
+            return words.ALREADY_HAS_ULYA_AND_BAG if await has_open_bag(db, user.id) else words.ALREADY_HAS_ULYA
+        if user.has_had_paid_subscription:
+            return words.PAID_BEFORE
+    if _left(await _taken(db, bag.id)):
+        return None
+    had_trial = bool(user and user.subscriptions)
+    return words.empty(None if had_trial else await _trial_days(db))
+
+
+async def _trial_days(db: AsyncSession) -> int | None:
+    from app.handlers.referral import _free_trial_days
+
+    return await _free_trial_days(db)
+
+
+def is_payload(start_parameter: str | None) -> bool:
+    return bool(start_parameter and start_parameter.startswith(START_PREFIX))
+
+
+async def remember_guest(db: AsyncSession, telegram_id: int, start_parameter: str, *, known: bool) -> str | None:
+    """Keeps which bag the person came for until they are registered; `open_for_guest` picks it up.
+
+    Returns the owner's invite code for a new person: they are the owner's friend. None for a known one.
+    """
+    code = start_parameter.removeprefix(START_PREFIX)
+    await cache.set(f'gift_bag:{telegram_id}', {'code': code, 'known': known}, expire=timedelta(days=14))
+    if known:
+        return None
+    return await db.scalar(
+        select(User.referral_code).join(GiftBag, GiftBag.user_id == User.id).where(GiftBag.code == code)
+    )
+
+
+async def open_for_guest(bot: Bot, user: User, *, with_consent: Callable[[str], str] | None = None) -> bool:
+    """Gives the days to someone who came by the card. True when they got them and the welcome is not needed."""
+    user_id, telegram_id = user.id, user.telegram_id
+    pending = await cache.get(f'gift_bag:{telegram_id}')
+    if not pending or not await cache.delete(f'gift_bag:{telegram_id}'):  # a second «Start» at the same moment
+        return False
+    try:
+        card_id = await cache.get(f'gift_bag_card:{telegram_id}')
+        refusal, bag_id, subscription_id = await _pull(user_id, pending['code'], pending['known'], card_id)
+    except Exception as error:
+        logger.error('The days from a gift bag were not given', user_id=user_id, error=error)
+        await cache.set(f'gift_bag:{telegram_id}', pending, expire=timedelta(days=14))  # the next /start tries again
+        await _tell(bot, telegram_id, words.BROKEN)
+        return False
+    if refusal:
+        await _tell(bot, telegram_id, refusal)
+        return False
+
+    await _to_panel(subscription_id, guest=True)
+    await _tell_guest(bot, telegram_id, subscription_id, with_consent)
+    await redraw(bot, bag_id)
+    return True
+
+
+async def _pull(
+    user_id: int, code: str, was_known: bool, card_id: str | None
+) -> tuple[str | None, int | None, int | None]:
+    """(refusal, bag, subscription). The bag is locked, so two people cannot pull the same share."""
+    async with AsyncSessionLocal() as db:
+        bag = await db.scalar(select(GiftBag).where(GiftBag.code == code).with_for_update())
+        user = await get_user_by_id(db, user_id)
+        if refusal := await _refusal(db, code, user):
+            return refusal, None, None
+        tariff = await get_bag_tariff(db)
+        if not tariff:
+            raise RuntimeError('no tariff for the gift bag')
+
+        now = datetime.now(UTC)
+        days = secrets.choice(_left(await _taken(db, bag.id)))
+        subscription = max(user.subscriptions, key=lambda sub: sub.end_date, default=None)
+        starts = now
+        if subscription is None:
+            subscription = Subscription(
+                user_id=user.id,
+                remnawave_short_id=await generate_unique_short_id(db),
+                autopay_days_before=settings.DEFAULT_AUTOPAY_DAYS_BEFORE,
+            )
+            db.add(subscription)
+        else:  # a free period, over or still going: what is left of it stays
+            restore_reserve_grace_if_active(subscription)
+            if _live(subscription):
+                starts = subscription.end_date
+            await clear_notifications(db, subscription.id, commit=False)
+        squads = list(tariff.allowed_squads or [])
+        if not squads:  # an empty list means every server
+            servers, _count = await get_all_server_squads(db, available_only=True)
+            squads = [server.squad_uuid for server in servers if server.squad_uuid]
+        subscription.status = SubscriptionStatus.ACTIVE.value
+        subscription.is_trial = True
+        subscription.autopay_enabled = False
+        subscription.start_date = now
+        subscription.end_date = starts + timedelta(days=days)
+        subscription.tariff_id = tariff.id
+        subscription.traffic_limit_gb = tariff.traffic_limit_gb
+        subscription.traffic_used_gb = 0.0
+        subscription.purchased_traffic_gb = 0
+        subscription.device_limit = tariff.device_limit
+        subscription.connected_squads = squads
+        subscription.panel_retry_since = now
+        await db.flush()
+        db.add(
+            GiftBagShare(
+                bag_id=bag.id,
+                user_id=user.id,
+                subscription_id=subscription.id,
+                days=days,
+                card_id=card_id,
+                was_known=was_known,
+                taken_at=now,
+            )
+        )
+        bag.cards_stale = True
+        await db.commit()
+        logger.info('A share is pulled out of a gift bag', bag_id=bag.id, user_id=user_id, days=days)
+        return None, bag.id, subscription.id
+
+
+async def _to_panel(subscription_id: int, *, guest: bool = False, on_reserve: bool = False) -> None:
+    """The panel gets the new date. If it does not answer, the monitoring loop repeats (``panel_retry_since``)."""
+    try:
+        async with AsyncSessionLocal() as db:
+            subscription = await db.scalar(
+                select(Subscription)
+                .options(selectinload(Subscription.user), selectinload(Subscription.tariff))
+                .where(Subscription.id == subscription_id)
+            )
+            multi = settings.is_multi_tariff_enabled()
+            in_panel = subscription.remnawave_uuid if multi else subscription.user.remnawave_uuid
+            if in_panel and not guest:
+                await SubscriptionService().update_remnawave_user(db, subscription, sync_squads=on_reserve)
+            else:  # a guest may be in the panel, long gone from it or new: this one sorts it out
+                await SubscriptionService().create_remnawave_user(
+                    db, subscription, reset_traffic=guest, reset_reason='gift bag'
+                )
+    except Exception as error:
+        logger.error('Gift bag: the panel will get it later', subscription_id=subscription_id, error=error)
+
+
+# ---------- messages
+
+
+async def _tell(bot: Bot, telegram_id: int, text: str, *buttons: InlineKeyboardButton, **kwargs: Any) -> bool:
+    """A plain message. False when the person blocked the bot or Telegram did not take it."""
+    try:
+        await bot.send_message(telegram_id, text, reply_markup=_keyboard(*buttons) if buttons else None, **kwargs)
+        return True
+    except TelegramAPIError as error:
+        logger.warning('A gift bag message was not delivered', telegram_id=telegram_id, error=error)
+        return False
+
+
+async def _show(bot: Bot, telegram_id: int, left: int, text: str, *buttons: InlineKeyboardButton) -> bool:
+    """The same with the picture of the bag. Quiet at night."""
+    try:
+        await bot.send_photo(
+            telegram_id,
+            _photo(left),
+            caption=text,
+            reply_markup=_keyboard(*buttons) if buttons else None,
+            disable_notification=is_quiet_hours(),
+        )
+        return True
+    except TelegramAPIError as error:
+        logger.warning('A gift bag message was not delivered', telegram_id=telegram_id, error=error)
+        return False
+
+
+async def _tell_guest(
+    bot: Bot, telegram_id: int, subscription_id: int, with_consent: Callable[[str], str] | None
+) -> None:
+    from app.keyboards.main_menu import connect_button
+
+    async with AsyncSessionLocal() as db:
+        await load_photos(db)
+        subscription = await db.scalar(
+            select(Subscription).options(selectinload(Subscription.user)).where(Subscription.id == subscription_id)
+        )
+        days = await db.scalar(select(GiftBagShare.days).where(GiftBagShare.subscription_id == subscription_id))
+        day_and_month = format_human_date(subscription.end_date, 'ru').split()[:2]  # a month ahead, the year is clear
+        text = words.friend_got(days, '\u00a0'.join(day_and_month), subscription.traffic_limit_gb)
+        button = connect_button(
+            get_texts(subscription.user.language),
+            subscription,
+            sub_suffix=f':{subscription.id}' if settings.is_multi_tariff_enabled() else '',
+        )
+    await _show(bot, telegram_id, 5, with_consent(text) if with_consent else text, button)
+
+
+async def send_ending(bot: Bot, db: AsyncSession, user: User, subscription: Subscription) -> Any:
+    """Instead of «Бесплатная подписка закончится»: the same tariff costs so much."""
+    from app.handlers.subscription.tariff_purchase import tariff_list_price
+
+    price = tariff_list_price(subscription.tariff, user) if subscription.tariff else None
+    monthly = bool(price and price[1] == 30)
+    price_text = f'{settings.format_price(price[0])} в месяц'.replace(' ₽', '\u00a0₽') if monthly else None
+    await load_photos(db)
+    return await bot.send_photo(
+        user.telegram_id,
+        _photo(0),
+        caption=words.friend_ending(format_time_left(subscription.end_date, 'ru'), price_text),
+        reply_markup=_keyboard(
+            InlineKeyboardButton(
+                text=words.KEEP_BUTTON,
+                callback_data=f'tariff_select:{subscription.tariff_id}' if price_text else 'menu_buy',
+                style=STYLE_PAY,
+            )
+        ),
+    )
+
+
+# ---------- every two minutes (monitoring_service)
+
+
+async def tick(bot: Bot) -> None:
+    async with AsyncSessionLocal() as db:
+        if not await db.scalar(select(GiftBag.id).limit(1)):
+            return
+        if is_over():
+            await db.execute(
+                update(GiftBag).where(GiftBag.closed_at.is_(None)).values(closed_at=func.now(), cards_stale=True)
+            )
+            await db.commit()
+        waiting = (
+            await db.execute(
+                select(GiftBagShare, Subscription, User)
+                .join(Subscription, Subscription.id == GiftBagShare.subscription_id)
+                .join(User, User.id == GiftBagShare.user_id)
+                .where(GiftBagShare.connected_at.is_(None), Subscription.end_date > func.now())
+            )
+        ).all()
+        stale = (await db.scalars(select(GiftBag.id).where(GiftBag.cards_stale.is_(True)).limit(20))).all()
+
+    connected, idle = [], defaultdict(list)
+    for share, subscription, user in waiting:
+        if not _time_to_ask(share):
+            continue
+        online = await _is_connected(share, subscription, user)
+        if online:
+            connected.append(share.id)
+        elif online is False and not share.reminded_at and datetime.now(UTC) - share.taken_at >= REMIND_AFTER:
+            idle[share.bag_id].append((share.id, words.person(user.first_name)))
+
+    for bag_id in dict.fromkeys([bag_id for share_id in connected if (bag_id := await _reward(share_id))]):
+        await _tell_connected(bot, bag_id)
+    if not is_quiet_hours():
+        for bag_id, shares in idle.items():
+            await _tell_not_connected(bot, bag_id, shares)
+    for bag_id in stale:
+        await redraw(bot, bag_id)
+        await asyncio.sleep(0.2)
+
+
+def _time_to_ask(share: GiftBagShare) -> bool:
+    """The fresh ones every tick, later every ten minutes, after two days once an hour."""
+    age = datetime.now(UTC) - share.taken_at
+    every = 0 if age < timedelta(hours=2) else 600 if age < timedelta(days=2) else 3600
+    if time.monotonic() - _panel_asked.get(share.id, -every) < every:
+        return False
+    _panel_asked[share.id] = time.monotonic()
+    return True
+
+
+async def _is_connected(share: GiftBagShare, subscription: Subscription, user: User) -> bool | None:
+    """Whether the friend has been online since pulling the share. None when the panel did not say."""
+    uuid = subscription.remnawave_uuid if settings.is_multi_tariff_enabled() else user.remnawave_uuid
+    if not uuid:
+        return False
+    try:
+        async with SubscriptionService().get_api_client() as api:
+            panel_user = await api.get_user_by_uuid(uuid)
+    except Exception as error:
+        logger.debug('Gift bag: the panel did not answer', user_id=user.id, error=error)
+        return None
+    if panel_user is None:
+        return None
+    seen = panel_user.online_at or panel_user.first_connected_at
+    return bool(seen and seen > share.taken_at)
+
+
+async def _reward(share_id: int) -> int | None:
+    """Ten days to the owner, once per share. Returns the bag."""
+    async with AsyncSessionLocal() as db:
+        share = await db.get(GiftBagShare, share_id, with_for_update=True)
+        if not share or share.connected_at:
+            return None
+        now = datetime.now(UTC)
+        bag = await db.get(GiftBag, share.bag_id)
+        owner = await get_user_by_id(db, bag.user_id)
+        share.connected_at = now
+        on_reserve, subscription = False, _owner_subscription(owner)
+        if subscription:
+            await db.refresh(subscription, ['status', 'end_date'], with_for_update=True)
+            if _live(subscription):
+                # Days only: extending the usual way may also reset the gigabytes.
+                subscription.end_date += timedelta(days=REWARD_DAYS)
+                await clear_notifications(db, subscription.id, commit=False)
+            else:
+                on_reserve = restore_reserve_grace_if_active(subscription)
+                await extend_subscription(db, subscription, REWARD_DAYS, commit=False)
+            subscription.panel_retry_since = now
+        else:
+            logger.warning('Gift bag: the owner has no subscription to add the days to', user_id=owner.id)
+        await db.commit()
+        bag_id, subscription_id = bag.id, subscription.id if subscription else None
+    if subscription_id:
+        await _to_panel(subscription_id, on_reserve=on_reserve)
+    return bag_id
+
+
+def _owner_subscription(owner: User) -> Subscription | None:
+    """The paid subscription that gets the days: a live one first, then the one that ended last."""
+    paid = [sub for sub in owner.subscriptions if not sub.is_trial and not (sub.tariff and sub.tariff.is_daily)]
+    return max(paid, key=lambda sub: (_live(sub), sub.end_date), default=None)
+
+
+def has_paid_subscription(user: User) -> bool:
+    return _owner_subscription(user) is not None
+
+
+async def _tell_connected(bot: Bot, bag_id: int) -> None:
+    async with AsyncSessionLocal() as db:
+        await load_photos(db)
+        bag = await db.get(GiftBag, bag_id)
+        owner = await get_user_by_id(db, bag.user_id)
+        taken = await _taken(db, bag_id)
+        left = _left(taken)
+        is_open = not bag.closed_at and not is_over()
+        text = words.owner_connected(sum(1 for share, _name in taken if share.connected_at), not left)
+    buttons = [throw_button(words.THROW_MORE_BUTTON)] if left and is_open else []
+    await _show(bot, owner.telegram_id, len(left), text, *buttons)
+
+
+async def _tell_not_connected(bot: Bot, bag_id: int, shares: list[tuple[int, str]]) -> None:
+    async with AsyncSessionLocal() as db:
+        await load_photos(db)
+        await db.execute(
+            update(GiftBagShare)
+            .where(GiftBagShare.id.in_([share_id for share_id, _name in shares]))
+            .values(reminded_at=func.now())
+        )
+        await db.commit()
+        telegram_id = await db.scalar(
+            select(User.telegram_id).join(GiftBag, GiftBag.user_id == User.id).where(GiftBag.id == bag_id)
+        )
+        left = len(_left(await _taken(db, bag_id)))
+    await _show(bot, telegram_id, left, words.owner_not_connected([name for _id, name in shares]))
+
+
+# ---------- launch (handlers/admin/gift_bag.py)
+
+
+def _payers():
+    """Those who pay now and have not been told about the bag yet."""
+    return (
+        select(User.id)
+        .join(Subscription, Subscription.user_id == User.id)
+        .outerjoin(GiftBag, GiftBag.user_id == User.id)
+        .where(
+            User.status == UserStatus.ACTIVE.value,
+            User.telegram_id.is_not(None),
+            User.has_had_paid_subscription.is_(True),
+            Subscription.is_trial.is_(False),
+            Subscription.status.in_(_LIVE),
+            Subscription.end_date > func.now(),
+            or_(GiftBag.id.is_(None), GiftBag.sent_at.is_(None)),
+        )
+        .distinct()
+    )
+
+
+async def stats(db: AsyncSession) -> dict[str, int]:
+    async def count(query) -> int:
+        return await db.scalar(select(func.count()).select_from(query.subquery())) or 0
+
+    return {
+        'to_send': await count(_payers()),
+        'sent': await count(select(GiftBag.id).where(GiftBag.sent_at.is_not(None))),
+        'thrown': await count(select(GiftBagCard.bag_id).distinct()),
+        'pulled': await count(select(GiftBagShare.id)),
+        'pulled_new': await count(select(GiftBagShare.id).where(GiftBagShare.was_known.is_(False))),
+        'connected': await count(select(GiftBagShare.id).where(GiftBagShare.connected_at.is_not(None))),
+    }
+
+
+async def send_bag(bot: Bot, user_id: int) -> bool:
+    """Gives the person their bag, if they have none, and tells them about it.
+
+    Raises ``TelegramRetryAfter`` for the caller to wait. Someone who blocked the bot counts as told.
+    """
+    async with AsyncSessionLocal() as db:
+        await load_photos(db)
+        telegram_id = await db.scalar(select(User.telegram_id).where(User.id == user_id))
+        bag = await db.scalar(select(GiftBag).where(GiftBag.user_id == user_id))
+        if not bag:
+            bag = GiftBag(user_id=user_id, code=secrets.token_urlsafe(6))
+            db.add(bag)
+            await db.commit()
+        delivered = True
+        try:
+            await bot.send_photo(
+                telegram_id, _photo(5), caption=words.OWNER_INTRO, reply_markup=_keyboard(throw_button())
+            )
+        except (TelegramForbiddenError, TelegramBadRequest) as error:
+            if isinstance(error, TelegramBadRequest) and 'chat not found' not in str(error).lower():
+                raise  # our mistake, not a lost person: they must stay in the list
+            logger.info('The gift bag did not reach its owner', user_id=user_id, error=error)
+            delivered = False
+        bag.sent_at = datetime.now(UTC)
+        await db.commit()
+        return delivered
+
+
+def is_mailing() -> bool:
+    return _mailing is not None and not _mailing.done()
+
+
+def start_mailing(bot: Bot, admin_id: int) -> bool:
+    global _mailing
+    if is_mailing() or is_over():
+        return False
+    _mailing = asyncio.create_task(_mail(bot, admin_id))
+    return True
+
+
+async def _mail(bot: Bot, admin_id: int) -> None:
+    """To everyone who pays. Stopped halfway, it goes on from the same place when started again."""
+    async with AsyncSessionLocal() as db:
+        user_ids = (await db.scalars(_payers())).all()
+    delivered = failed = 0
+    for user_id in user_ids:
+        for _attempt in range(3):
+            try:
+                if await send_bag(bot, user_id):
+                    delivered += 1
+                else:
+                    failed += 1
+                break
+            except TelegramRetryAfter as error:
+                await asyncio.sleep(error.retry_after + 1)
+            except Exception as error:
+                logger.error('The gift bag was not sent', user_id=user_id, error=error)
+                failed += 1
+                break
+        await asyncio.sleep(0.06)  # Telegram takes about thirty messages a second
+    logger.info('The gift bags are sent', delivered=delivered, failed=failed)
+    await _tell(bot, admin_id, f'🎒 Мешки разосланы: {delivered}. Не дошло: {failed}.')

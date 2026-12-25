@@ -38,6 +38,7 @@ from app.database.crud.user import get_user_by_id, get_user_by_remnawave_uuid, g
 from app.database.models import AppDevice, Subscription, SubscriptionServer, SubscriptionStatus, User
 from app.keyboards.icons import ICONS, icon_label
 from app.localization.texts import get_texts
+from app.services import gift_bag_service
 from app.services.admin_notification_service import AdminNotificationService
 from app.services.notification_delivery_service import NotificationType, notification_delivery_service
 from app.utils.miniapp_buttons import build_miniapp_or_callback_button, strip_leading_emoji_if_custom_icon
@@ -1522,6 +1523,8 @@ class RemnaWaveWebhookService:
         if not subscription:
             logger.info('Webhook expires_72h: подписка не найдена в БД, пропуск', user_id=user.id)
             return
+        if await gift_bag_service.from_bag(db, subscription.id):
+            return  # nothing was paid, the bot itself tells when the bag's days end
         await self._notify_user(
             user,
             'WEBHOOK_SUB_EXPIRES_72H',
@@ -1535,6 +1538,8 @@ class RemnaWaveWebhookService:
         if not subscription:
             logger.info('Webhook expires_48h: подписка не найдена в БД, пропуск', user_id=user.id)
             return
+        if await gift_bag_service.from_bag(db, subscription.id):
+            return  # nothing was paid, the bot itself tells when the bag's days end
         await self._notify_user(
             user,
             'WEBHOOK_SUB_EXPIRES_48H',
@@ -1548,6 +1553,8 @@ class RemnaWaveWebhookService:
         if not subscription:
             logger.info('Webhook expires_24h: подписка не найдена в БД, пропуск', user_id=user.id)
             return
+        if await gift_bag_service.from_bag(db, subscription.id):
+            return  # nothing was paid, the bot itself tells when the bag's days end
         await self._notify_user(
             user,
             'WEBHOOK_SUB_EXPIRES_24H',

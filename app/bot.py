@@ -32,6 +32,7 @@ from app.handlers.admin import (
     contests as admin_contests,
     daily_contests as admin_daily_contests,
     faq as admin_faq,
+    gift_bag as admin_gift_bag,
     main as admin_main,
     maintenance as admin_maintenance,
     messages as admin_messages,
@@ -76,6 +77,7 @@ from app.middlewares.logging import LoggingMiddleware
 from app.middlewares.maintenance import MaintenanceMiddleware
 from app.middlewares.subscription_checker import SubscriptionStatusMiddleware
 from app.middlewares.throttling import ThrottlingMiddleware
+from app.services.gift_bag_service import GiftBagCardMiddleware
 from app.services.maintenance_service import maintenance_service
 from app.utils.banners import BannerMiddleware
 from app.utils.cache import cache
@@ -149,6 +151,8 @@ async def setup_bot() -> tuple[Bot, Dispatcher]:
     # The client's path (app/analytics): outside everything else, so throttled presses are recorded too.
     dp.update.outer_middleware(AnalyticsUpdateMiddleware())
     dp.my_chat_member.register(track_block)
+
+    dp.callback_query.outer_middleware(GiftBagCardMiddleware())
 
     dp.message.middleware(ContextVarsMiddleware())
     dp.callback_query.middleware(ContextVarsMiddleware())
@@ -234,6 +238,7 @@ async def setup_bot() -> tuple[Bot, Dispatcher]:
     admin_privacy_policy.register_handlers(dp)
     admin_public_offer.register_handlers(dp)
     admin_faq.register_handlers(dp)
+    admin_gift_bag.register_handlers(dp)
     admin_payments.register_handlers(dp)
     admin_trials.register_handlers(dp)
     admin_tariffs.register_handlers(dp)

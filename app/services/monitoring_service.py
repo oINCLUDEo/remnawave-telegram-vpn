@@ -54,6 +54,7 @@ from app.external.remnawave_api import (
 )
 from app.keyboards.icons import ICONS, STYLE_PAY, STYLE_USE, tg_emoji
 from app.localization.texts import get_texts
+from app.services import gift_bag_service
 from app.services.notification_delivery_service import (
     notification_delivery_service,
 )
@@ -121,6 +122,7 @@ class MonitoringService:
         self._last_cleanup = datetime.now(UTC)
         self._sla_task = None
         self._panel_retry_task = None
+        self._gift_bag_task = None
 
     async def _send_message_with_logo(
         self,
@@ -267,6 +269,8 @@ class MonitoringService:
             logger.error('Не удалось запустить SLA-мониторинг', error=e)
         if not self._panel_retry_task or self._panel_retry_task.done():
             self._panel_retry_task = asyncio.create_task(self._panel_retry_loop())
+        if not self._gift_bag_task or self._gift_bag_task.done():
+            self._gift_bag_task = asyncio.create_task(self._gift_bag_loop())
 
         while self.is_running:
             try:
@@ -281,7 +285,7 @@ class MonitoringService:
         self.is_running = False
         logger.info('ℹ️ Мониторинг остановлен')
         try:
-            for task in (self._sla_task, self._panel_retry_task):
+            for task in (self._sla_task, self._panel_retry_task, self._gift_bag_task):
                 if task and not task.done():
                     task.cancel()
         except Exception:
@@ -2085,6 +2089,11 @@ class MonitoringService:
 
             from app.utils.formatters import format_time_left
 
+            if self.bot and await gift_bag_service.from_bag(db, subscription.id):
+                sent = await gift_bag_service.send_ending(self.bot, db, user, subscription)
+                await self._replace_renewal_reminder(user, subscription, sent)
+                return True
+
             texts = get_texts(user.language)
             offer, rows = await self._trial_offer(db, user, texts)
 
@@ -2899,6 +2908,18 @@ class MonitoringService:
                 break
             except Exception as e:
                 logger.error('Ошибка повторной отправки в панель', error=e)
+            await asyncio.sleep(120)
+
+    async def _gift_bag_loop(self):
+        """«Мешок»: who connected, whom to remind, which cards to redraw (gift_bag_service.py)."""
+        while self.is_running:
+            try:
+                if self.bot:
+                    await gift_bag_service.tick(self.bot)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error('Ошибка в цикле новогодних мешков', error=e)
             await asyncio.sleep(120)
 
     async def _send_to_panel_again(self, db: AsyncSession) -> None:

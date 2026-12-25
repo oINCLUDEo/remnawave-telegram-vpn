@@ -24,6 +24,8 @@ from app.database.models import (
     CryptoBotPayment,
     DiscountOffer,
     FreekassaPayment,
+    GiftBag,
+    GiftBagShare,
     GuestPurchase,
     HeleketPayment,
     KassaAiPayment,
@@ -837,6 +839,10 @@ async def execute_merge(
     # 10k. Переназначение tickets, ticket_messages, ticket_notifications
     await db.execute(update(Ticket).where(Ticket.user_id == secondary.id).values(user_id=primary.id))
     await db.execute(update(AppOrder).where(AppOrder.user_id == secondary.id).values(user_id=primary.id))
+    # «Мешок»: a person has one bag and one share, so the secondary's go over only when the primary has none
+    for one_each in (GiftBag, GiftBagShare):
+        if not await db.scalar(select(one_each.id).where(one_each.user_id == primary.id)):
+            await db.execute(update(one_each).where(one_each.user_id == secondary.id).values(user_id=primary.id))
     await db.execute(update(TicketMessage).where(TicketMessage.user_id == secondary.id).values(user_id=primary.id))
     await db.execute(
         update(TicketNotification).where(TicketNotification.user_id == secondary.id).values(user_id=primary.id)

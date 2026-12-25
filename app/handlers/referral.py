@@ -16,6 +16,7 @@ from app.config import settings
 from app.database.models import User
 from app.keyboards.inline import get_referral_keyboard
 from app.localization.texts import get_texts
+from app.services import gift_bag_service
 from app.services.admin_notification_service import AdminNotificationService, NotificationCategory
 from app.services.referral_withdrawal_service import referral_withdrawal_service
 from app.states import ReferralWithdrawalStates
@@ -158,6 +159,9 @@ async def show_referral_info(callback: types.CallbackQuery, db_user: User, db: A
             share_url=build_referral_share_url(texts, bot_referral_link),
             # The card needs inline mode, switched on in BotFather; until then the button shares the link.
             inline_share=bool(me.supports_inline_queries),
+            extra_button=gift_bag_service.throw_button()
+            if await gift_bag_service.has_open_bag(db, db_user.id)
+            else None,
         ),
     )
     await callback.answer()
@@ -238,6 +242,13 @@ async def answer_invite_inline_query(inline_query: types.InlineQuery):
     """
     from app.database.crud.user import get_user_by_telegram_id
     from app.database.database import AsyncSessionLocal
+
+    # «Мешок»: the owner's bag as it is now, so nothing is cached. An empty or closed one gives way to the invite.
+    if inline_query.query.strip().lower() == gift_bag_service.INLINE_QUERY:
+        bag_card = await gift_bag_service.inline_card(inline_query.bot, inline_query.from_user.id)
+        if bag_card:
+            await inline_query.answer([bag_card], cache_time=0, is_personal=True)
+            return
 
     if not settings.is_referral_program_enabled():
         await inline_query.answer([], cache_time=60, is_personal=True)

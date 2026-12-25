@@ -11,6 +11,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from app.config import settings
 from app.database.crud.notification import clear_notifications
 from app.database.models import (
+    GiftBagShare,
     Subscription,
     SubscriptionServer,
     SubscriptionStatus,
@@ -568,7 +569,12 @@ async def extend_subscription(
         # Для триалов — только если включена настройка TRIAL_ADD_REMAINING_DAYS_TO_PAID
         remaining_seconds = 0
         if subscription.end_date and subscription.end_date > current_time:
-            if not subscription.is_trial or settings.TRIAL_ADD_REMAINING_DAYS_TO_PAID:
+            if (
+                not subscription.is_trial
+                or settings.TRIAL_ADD_REMAINING_DAYS_TO_PAID
+                # Days from the New Year bag are a gift: buying another tariff does not burn them.
+                or await db.scalar(select(GiftBagShare.id).where(GiftBagShare.subscription_id == subscription.id))
+            ):
                 remaining = subscription.end_date - current_time
                 remaining_seconds = max(0, remaining.total_seconds())
                 logger.info(

@@ -3520,6 +3520,48 @@ class AppOrder(Base):
     expires_at = Column(AwareDateTime(), nullable=False)
 
 
+class GiftBag(Base):
+    """«Мешок»: 100 days of VPN a paying person throws to friends. How it lives: gift_bag_service.py."""
+
+    __tablename__ = 'gift_bags'
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, unique=True)
+    code = Column(String(16), nullable=False, unique=True)
+    sent_at = Column(AwareDateTime(), nullable=True)  # the owner was told about the bag
+    closed_at = Column(AwareDateTime(), nullable=True)
+    cards_stale = Column(Boolean, nullable=False, default=False, server_default='false')  # cards in chats to redraw
+    created_at = Column(AwareDateTime(), server_default=func.now(), nullable=False)
+
+
+class GiftBagShare(Base):
+    """What one friend pulled out. A person pulls once, whoever the bag belongs to."""
+
+    __tablename__ = 'gift_bag_shares'
+    __table_args__ = (UniqueConstraint('bag_id', 'days', name='uq_gift_bag_shares_bag_days'),)
+
+    id = Column(Integer, primary_key=True)
+    bag_id = Column(Integer, ForeignKey('gift_bags.id', ondelete='CASCADE'), nullable=False)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, unique=True)
+    subscription_id = Column(Integer, ForeignKey('subscriptions.id', ondelete='SET NULL'), nullable=True, index=True)
+    days = Column(Integer, nullable=False)
+    card_id = Column(String(64), nullable=True)  # the card they came by: only it shows their name
+    was_known = Column(Boolean, nullable=False)  # had been in the bot before, for the report
+    taken_at = Column(AwareDateTime(), nullable=False)
+    connected_at = Column(AwareDateTime(), nullable=True)  # the owner got the days for it
+    reminded_at = Column(AwareDateTime(), nullable=True)  # the owner was told that it is not connected
+
+
+class GiftBagCard(Base):
+    """A card of the bag in someone's chat. Known since the first press on it, redrawn as the bag empties."""
+
+    __tablename__ = 'gift_bag_cards'
+
+    inline_message_id = Column(String(64), primary_key=True)
+    bag_id = Column(Integer, ForeignKey('gift_bags.id', ondelete='CASCADE'), nullable=False, index=True)
+    created_at = Column(AwareDateTime(), server_default=func.now(), nullable=False)
+
+
 class DeviceName(Base):
     """The name a person gave their device, e.g. «Мамин телефон»."""
 

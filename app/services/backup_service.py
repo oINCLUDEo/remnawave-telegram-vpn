@@ -46,6 +46,9 @@ from app.database.models import (
     FaqPage,
     FaqSetting,
     FreekassaPayment,
+    GiftBag,
+    GiftBagCard,
+    GiftBagShare,
     HeleketPayment,
     KassaAiPayment,
     MainMenuButton,
@@ -239,6 +242,9 @@ class BackupService:
             # --- Devices ---
             AppDevice,
             AppOrder,
+            GiftBag,
+            GiftBagShare,
+            GiftBagCard,
             DeviceName,
         ]
 
