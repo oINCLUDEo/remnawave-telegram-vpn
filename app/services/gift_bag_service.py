@@ -83,7 +83,7 @@ HURRY_FROM = UNTIL - timedelta(days=3)  # the last three days are named on the c
 
 START_PREFIX = 'meshok_'
 CALLBACK_PREFIX = 'meshok:'
-INLINE_QUERY = 'нажмите на мешок'  # stands in the input field under the picture, so it says what to do
+INLINE_QUERY = 'нажмите на мешок выше'  # stands in the input field under the picture, so it says what to do
 
 _PICTURES = Path(__file__).resolve().parents[2] / 'assets' / 'gift_bag'
 _PHOTOS_KEY = 'GIFT_BAG_PHOTOS'
