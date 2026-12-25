@@ -52,7 +52,6 @@ _CARD_FULL = _t(
 А кому-то целый месяц~👑</blockquote>"""
 )
 _HURRY = _t('\n\nУспеть можно до 10~января.')  # only when it is near
-SOMEONE = 'Кто-то ещё'  # pulled in another chat: the people here do not know them
 
 _HOW_MANY = {3: 'Трое', 4: 'Четверо', 5: 'Пятеро'}
 _LINK_RE = re.compile(r'@|https?:|www\.|t\.me|\w\.(?:ru|com|net|org|me|io|xyz|site|online|рф)\b', re.IGNORECASE)
@@ -77,12 +76,25 @@ def empty(trial_days: int | None) -> str:
     return f'{text}, но {_days(trial_days)} можно взять и без мешка' if trial_days else text
 
 
-def _list(taken: list[tuple[str, int]]) -> str:
-    rows = [f'{name} – ' + ('целый месяц\u00a0👑' if days == 30 else _days(days)) for name, days in taken]
+def _prizes(days: list[int]) -> str:
+    """«целый месяц 👑, 25 и 10 дней»."""
+    days = sorted(days, reverse=True)
+    parts = ['целый месяц\u00a0👑' if one == 30 else str(one) for one in days]
+    if days[-1] != 30:
+        parts[-1] = _days(days[-1])
+    return ' и '.join(filter(None, [', '.join(parts[:-1]), parts[-1]]))
+
+
+def _list(taken: list[tuple[str | None, int]]) -> str:
+    """Who pulled what. Without a name is someone who did not come by this card: the people here may not know them."""
+    rows = [f'{name} – {_prizes([days])}' for name, days in taken if name]
+    others = [days for name, days in taken if not name]
+    if others:
+        rows.append(f'{"Ещё" if rows else "Уже"} вытащили: {_prizes(others)}')
     return f'<blockquote>{chr(10).join(rows)}</blockquote>' if rows else ''
 
 
-def card(taken: list[tuple[str, int]], left: list[int], *, hurry: bool = False) -> str:
+def card(taken: list[tuple[str | None, int]], left: list[int], *, hurry: bool = False) -> str:
     """The bag in a friend's chat while there is something in it. *taken* in the order of pulling."""
     end = _HURRY if hurry else ''
     if not taken:
@@ -116,12 +128,12 @@ def _without_bag(trial_days: int | None) -> str:
     return f'\nVPN можно попробовать и без мешка, {_days(trial_days)} бесплатно.' if trial_days else ''
 
 
-def card_empty(taken: list[tuple[str, int]], seconds: float, trial_days: int | None) -> str:
+def card_empty(taken: list[tuple[str | None, int]], seconds: float, trial_days: int | None) -> str:
     results = _list(sorted(taken, key=lambda one: -one[1]))
     return f'🎉 <b>Мешок разобрали{_took(seconds)}</b>\n{results}{_without_bag(trial_days)}'
 
 
-def card_closed(taken: list[tuple[str, int]], trial_days: int | None) -> str:
+def card_closed(taken: list[tuple[str | None, int]], trial_days: int | None) -> str:
     results = _list(sorted(taken, key=lambda one: -one[1]))
     return f'🎄 <b>Праздники кончились, мешок закрыт</b>\n{results}{_without_bag(trial_days)}'
 

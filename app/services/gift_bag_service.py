@@ -83,7 +83,7 @@ HURRY_FROM = UNTIL - timedelta(days=3)  # the last three days are named on the c
 
 START_PREFIX = 'meshok_'
 CALLBACK_PREFIX = 'meshok:'
-INLINE_QUERY = 'мешок'
+INLINE_QUERY = 'нажмите на мешок'  # stands in the input field under the picture, so it says what to do
 
 _PICTURES = Path(__file__).resolve().parents[2] / 'assets' / 'gift_bag'
 _PHOTOS_KEY = 'GIFT_BAG_PHOTOS'
@@ -200,8 +200,7 @@ async def _draw(
     taken = await _taken(db, bag.id)
     left = _left(taken)
     results = [
-        (words.person(name) if card_id and share.card_id == card_id else words.SOMEONE, share.days)
-        for share, name in taken
+        (words.person(name) if card_id and share.card_id == card_id else None, share.days) for share, name in taken
     ]
     if left and not bag.closed_at and not is_over():
         pull = InlineKeyboardButton(

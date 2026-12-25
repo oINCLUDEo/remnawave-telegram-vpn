@@ -244,7 +244,7 @@ async def answer_invite_inline_query(inline_query: types.InlineQuery):
     from app.database.database import AsyncSessionLocal
 
     # «Мешок»: the owner's bag as it is now, so nothing is cached. An empty or closed one gives way to the invite.
-    if inline_query.query.strip().lower() == gift_bag_service.INLINE_QUERY:
+    if 'мешок' in inline_query.query.lower():
         bag_card = await gift_bag_service.inline_card(inline_query.bot, inline_query.from_user.id)
         if bag_card:
             await inline_query.answer([bag_card], cache_time=0, is_personal=True)
