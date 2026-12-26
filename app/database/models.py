@@ -3496,14 +3496,25 @@ class AppDevice(Base):
     created_at = Column(AwareDateTime(), server_default=func.now(), nullable=False)
 
 
+class AppTrial(Base):
+    """A device that has taken its free days in the Ulya app: signing out or a reinstall gives no more of them."""
+
+    __tablename__ = 'app_trials'
+
+    hwid = Column(String(128), primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'), nullable=True, index=True)
+    created_at = Column(AwareDateTime(), server_default=func.now(), nullable=False)
+
+
 class AppOrder(Base):
-    """A renewal ordered in the Ulya app. How an order lives: app_order_service.py."""
+    """A renewal or a first tariff ordered in the Ulya app. How an order lives: app_order_service.py."""
 
     __tablename__ = 'app_orders'
 
     id = Column(String(36), primary_key=True)  # made up by the app, so a repeated request finds the same order
     user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
     hwid = Column(String(128), nullable=False)
+    kind = Column(String(10), nullable=False, server_default='renew')  # renew or buy
     subscription_id = Column(Integer, ForeignKey('subscriptions.id', ondelete='SET NULL'), nullable=True)
     tariff_id = Column(Integer, nullable=False)  # as it was when the person saw the price
     days = Column(Integer, nullable=False)

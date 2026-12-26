@@ -506,6 +506,19 @@ async def replace_subscription(
     return subscription
 
 
+async def kept_on_tariff_change(db: AsyncSession, subscription: Subscription, now: datetime) -> timedelta:
+    """What is left of the term and goes over to another tariff."""
+    left = subscription.end_date - now
+    if left > timedelta() and (
+        not subscription.is_trial
+        or settings.TRIAL_ADD_REMAINING_DAYS_TO_PAID
+        # Days from the New Year bag are a gift: buying another tariff does not burn them.
+        or await db.scalar(select(GiftBagShare.id).where(GiftBagShare.subscription_id == subscription.id))
+    ):
+        return left
+    return timedelta()
+
+
 async def extend_subscription(
     db: AsyncSession,
     subscription: Subscription,
@@ -567,22 +580,14 @@ async def extend_subscription(
     elif is_tariff_change:
         # При СМЕНЕ тарифа сохраняем оставшееся время активной подписки
         # Для триалов — только если включена настройка TRIAL_ADD_REMAINING_DAYS_TO_PAID
-        remaining_seconds = 0
-        if subscription.end_date and subscription.end_date > current_time:
-            if (
-                not subscription.is_trial
-                or settings.TRIAL_ADD_REMAINING_DAYS_TO_PAID
-                # Days from the New Year bag are a gift: buying another tariff does not burn them.
-                or await db.scalar(select(GiftBagShare.id).where(GiftBagShare.subscription_id == subscription.id))
-            ):
-                remaining = subscription.end_date - current_time
-                remaining_seconds = max(0, remaining.total_seconds())
-                logger.info(
-                    '🎁 Обнаружен остаток подписки, будет добавлен к новому сроку',
-                    remaining_seconds=int(remaining_seconds),
-                    subscription_id=subscription.id,
-                    is_trial=subscription.is_trial,
-                )
+        remaining_seconds = (await kept_on_tariff_change(db, subscription, current_time)).total_seconds()
+        if remaining_seconds:
+            logger.info(
+                '🎁 Обнаружен остаток подписки, будет добавлен к новому сроку',
+                remaining_seconds=int(remaining_seconds),
+                subscription_id=subscription.id,
+                is_trial=subscription.is_trial,
+            )
         subscription.end_date = current_time + timedelta(days=days, seconds=remaining_seconds)
         subscription.start_date = current_time
         logger.info(

@@ -6,6 +6,7 @@ from typing import Any, Literal
 import structlog
 from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.config import settings
 from app.database.crud.user import OAUTH_PROVIDER_COLUMNS, get_user_by_id
@@ -15,6 +16,7 @@ from app.database.models import (
     AdminRole,
     AdvertisingCampaign,
     AdvertisingCampaignRegistration,
+    AppDevice,
     AppOrder,
     BroadcastHistory,
     ButtonClickLog,
@@ -843,6 +845,15 @@ async def execute_merge(
     for one_each in (GiftBag, GiftBagShare):
         if not await db.scalar(select(one_each.id).where(one_each.user_id == primary.id)):
             await db.execute(update(one_each).where(one_each.user_id == secondary.id).values(user_id=primary.id))
+    # Devices stay signed in to the Ulya app. One that is signed in to both accounts keeps the primary's key.
+    kept = aliased(AppDevice)
+    await db.execute(
+        delete(AppDevice).where(
+            AppDevice.user_id == secondary.id,
+            AppDevice.hwid.in_(select(kept.hwid).where(kept.user_id == primary.id)),
+        )
+    )
+    await db.execute(update(AppDevice).where(AppDevice.user_id == secondary.id).values(user_id=primary.id))
     await db.execute(update(TicketMessage).where(TicketMessage.user_id == secondary.id).values(user_id=primary.id))
     await db.execute(
         update(TicketNotification).where(TicketNotification.user_id == secondary.id).values(user_id=primary.id)

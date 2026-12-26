@@ -9,6 +9,7 @@ import hashlib
 import secrets
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -25,6 +26,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cabinet.ip_utils import get_client_ip
+from app.cabinet.services.email_service import email_service
 from app.config import settings
 from app.database.crud.device_name import (
     DEVICE_NAME_MAX,
@@ -35,11 +37,12 @@ from app.database.crud.device_name import (
 )
 from app.database.crud.tariff import get_tariffs_for_user
 from app.database.crud.ticket import TicketCRUD, TicketMessageCRUD
-from app.database.crud.user import get_user_by_id, lock_user_for_pricing
+from app.database.crud.user import get_user_by_email, get_user_by_id, lock_user_for_pricing
 from app.database.database import AsyncSessionLocal
 from app.database.models import (
     AppDevice,
     AppOrder,
+    AppTrial,
     Subscription,
     SubscriptionStatus,
     Tariff,
@@ -52,14 +55,34 @@ from app.database.models import (
 from app.handlers.text_intents import STALE_ANSWER_DAYS, _ticket_title
 from app.handlers.tickets import notify_admins_about_new_ticket, notify_admins_about_ticket_reply
 from app.services.admin_notification_service import AdminNotificationService, NotificationCategory
-from app.services.app_login_service import APP_LOGIN_PREFIX, APP_LOGIN_TTL, check_attempt, start_attempt
+from app.services.app_guest_service import (
+    add_email,
+    create_guest,
+    guests_allowed,
+    is_guest,
+    join,
+    open_trial,
+    tell_panel,
+)
+from app.services.app_login_service import (
+    APP_LOGIN_PREFIX,
+    APP_LOGIN_TTL,
+    APP_MAIL_TTL,
+    check_attempt,
+    check_code,
+    send_code_letter,
+    start_attempt,
+    start_mail_attempt,
+)
 from app.services.app_order_service import (
     OPEN,
     apply_order,
+    can_buy,
     check_order,
     create_order,
     in_background,
     make_invoice,
+    purchase_offers,
     renewal_offers,
 )
 from app.services.maintenance_service import maintenance_service
@@ -67,6 +90,7 @@ from app.services.pricing_engine import pricing_engine
 from app.services.remnawave_service import RemnaWaveService
 from app.services.subscription_service import next_traffic_reset_at
 from app.utils.cache import RateLimitCache, cache, cache_key
+from app.utils.validators import validate_email
 
 
 logger = structlog.get_logger(__name__)
@@ -148,19 +172,136 @@ async def signed_in(
 Me = Annotated[tuple[AppDevice, User], Depends(signed_in)]
 
 
+async def signed_in_before(
+    db: Db, key: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
+) -> User | None:
+    """The person whose key came with a sign-in: they add an e-mail or Telegram. A dead key must not stop them."""
+    try:
+        return (await signed_in(db, key))[1]
+    except ApiError:
+        return None
+
+
+Before = Annotated[User | None, Depends(signed_in_before)]
+
+
 # ---------- signing in
 
 
-class LoginStart(BaseModel):
+class Device(BaseModel):
     hwid: str = Field(min_length=8, max_length=128)
     platform: Literal['windows', 'android']
     model: str = Field(min_length=1, max_length=60)
+
+
+class LoginStart(Device):
     secret_hash: str = Field(pattern=r'^[0-9a-f]{64}$')
 
 
 class LoginCheck(BaseModel):
     attempt_id: str = Field(min_length=16, max_length=64)
     secret: str = Field(min_length=32, max_length=128)
+
+
+class MailStart(LoginStart):
+    email: str = Field(max_length=255)
+
+
+class MailCode(LoginCheck):
+    code: str = Field(pattern=r'^[0-9]{6}$')
+
+
+async def _let_in(db: AsyncSession, user_id: int, hwid: str, platform: str) -> dict[str, Any]:
+    device_key = secrets.token_urlsafe(32)
+    # One row per person and device: signing in again replaces the key, the old one stops working.
+    await db.execute(
+        insert(AppDevice)
+        .values(user_id=user_id, hwid=hwid, key_hash=_hash(device_key))
+        .on_conflict_do_update(index_elements=['user_id', 'hwid'], set_={'key_hash': _hash(device_key)})
+    )
+    await db.commit()
+    logger.info('App login', user_id=user_id, platform=platform)
+    return {'status': 'ok', 'device_key': device_key}
+
+
+async def _join(db: AsyncSession, mine: User, other_id: int) -> None:
+    if not await join(db, mine, await get_user_by_id(db, other_id)):
+        raise ApiError(409, 'other_account')
+    await db.commit()
+    in_background(tell_panel(other_id))
+
+
+@client_app.post('/login/guest', dependencies=[Depends(anonymous)])
+async def login_guest(body: Device, request: Request, db: Db) -> dict[str, Any]:
+    """«Забрать 3 дня»: no Telegram, no e-mail. The same device always comes back to the same guest."""
+    await _limit(_hash(body.hwid), 'login', 5, 600)
+    if trial := await db.get(AppTrial, body.hwid):
+        user = await get_user_by_id(db, trial.user_id) if trial.user_id else None
+        # An account with an e-mail or Telegram opens only by them: a device number is not a secret.
+        if not user or not is_guest(user) or user.status != UserStatus.ACTIVE.value:
+            raise ApiError(409, 'trial_used')
+        return await _let_in(db, user.id, body.hwid, body.platform)
+
+    if not guests_allowed():
+        raise ApiError(403, 'not_allowed')
+    ip = get_client_ip(request)
+    if not ip_address(ip).is_private:  # a proxy that is not in CABINET_TRUSTED_PROXIES hides everybody behind itself
+        await _limit(ip, 'guest', 20, 86400)
+    await _limit('all', 'guest', settings.APP_GUEST_DAILY_LIMIT, 86400)
+    user_id = await create_guest(db, body.hwid)
+    if not user_id:
+        raise ApiError(503, 'try_later')
+    # Usually the link is ready before the answer. When the panel is slow, /state gets it a little later.
+    await asyncio.wait({in_background(open_trial(user_id))}, timeout=PANEL_TIMEOUT)
+    return await _let_in(db, user_id, body.hwid, body.platform)
+
+
+async def _behind(db: AsyncSession, email: str, mine: User | None) -> User | None:
+    """The account a code from this mailbox opens: its owner's, or the one of the person who is adding it."""
+    if mine and mine.email_verified and mine.email.lower() != email:
+        raise ApiError(409, 'other_account')
+    owner = await get_user_by_email(db, email)
+    if not owner:
+        return mine
+    # An address nobody has confirmed could have been written into a stranger's account by mistake or on purpose.
+    return owner if owner.email_verified or (mine and mine.id == owner.id) else None
+
+
+@client_app.post('/login/email', dependencies=[Depends(anonymous)])
+async def login_email(body: MailStart, mine: Before, db: Db) -> dict[str, Any]:
+    """The answer is the same whether we know the mailbox or not. The letter says the rest to its owner."""
+    email = body.email.strip().lower()
+    if not validate_email(email):
+        raise ApiError(400, 'bad_email')
+    if not email_service.is_configured():
+        raise ApiError(503, 'try_later')
+    await _limit(_hash(body.hwid), 'login', 5, 600)
+    await _limit(_hash(email), 'letter', 5, 3600)
+    await _limit(_hash(email), 'letter_day', 10, 86400)
+    known = await _behind(db, email, mine)
+    try:
+        attempt_id, code = await start_mail_attempt(body.hwid, body.platform, email, body.secret_hash)
+    except RuntimeError as e:
+        raise ApiError(503, 'try_later') from e
+    in_background(asyncio.to_thread(send_code_letter, email, code if known else None))
+    return {'attempt_id': attempt_id, 'expires_in': APP_MAIL_TTL}
+
+
+@client_app.post('/login/email/confirm', dependencies=[Depends(anonymous)])
+async def login_email_confirm(body: MailCode, mine: Before, db: Db) -> dict[str, Any]:
+    attempt = await check_code(body.attempt_id, body.secret, body.code)
+    if isinstance(attempt, str):
+        return {'status': attempt}
+    user = await _behind(db, attempt['email'], mine)
+    if not user:
+        return {'status': 'wrong'}  # the letter had no code, so this one was guessed
+    if mine and mine.id != user.id:
+        await _join(db, mine, user.id)
+    elif not user.email_verified:
+        add_email(user, attempt['email'])
+        await db.commit()
+        in_background(tell_panel(user.id))
+    return await _let_in(db, user.id, attempt['hwid'], attempt['platform'])
 
 
 @client_app.post('/login/telegram', dependencies=[Depends(anonymous)])
@@ -182,22 +323,14 @@ async def login_start(body: LoginStart) -> dict[str, Any]:
 
 
 @client_app.post('/login/telegram/check', dependencies=[Depends(anonymous)])
-async def login_check(body: LoginCheck, db: Db) -> dict[str, Any]:
+async def login_check(body: LoginCheck, mine: Before, db: Db) -> dict[str, Any]:
     await _limit(body.attempt_id, 'login_check', 60, 60)
     attempt = await check_attempt(body.attempt_id, body.secret)
     if attempt['status'] != 'confirmed':
         return {'status': attempt['status']}
-
-    device_key = secrets.token_urlsafe(32)
-    # One row per person and device: signing in again replaces the key, the old one stops working.
-    await db.execute(
-        insert(AppDevice)
-        .values(user_id=attempt['user_id'], hwid=attempt['hwid'], key_hash=_hash(device_key))
-        .on_conflict_do_update(index_elements=['user_id', 'hwid'], set_={'key_hash': _hash(device_key)})
-    )
-    await db.commit()
-    logger.info('App login', user_id=attempt['user_id'], platform=attempt['platform'])
-    return {'status': 'ok', 'device_key': device_key}
+    if mine and mine.id != attempt['user_id'] and not mine.telegram_id:
+        await _join(db, mine, attempt['user_id'])
+    return await _let_in(db, attempt['user_id'], attempt['hwid'], attempt['platform'])
 
 
 @client_app.delete('/session')
@@ -233,7 +366,7 @@ def _plan(user: User, sub: Subscription | None, now: datetime) -> dict[str, Any]
         action = 'support'
     elif sub and sub.is_daily_tariff:
         action = 'bot'
-    elif sub and (sub.is_trial or not sub.tariff_id):
+    elif sub and status != 'disabled' and (sub.is_trial or not sub.tariff_id):
         action = 'choose'  # a trial and a subscription without a tariff can only be replaced, not renewed
     return {
         'status': status,
@@ -278,7 +411,12 @@ async def state(me: Me, db: Db) -> dict[str, Any]:
     gb = 1024**3
     return {
         'server_time': now,
-        'account': {'name': user.full_name},
+        # A guest has neither and has to be reminded in the app itself. Their name is made up, don't show it.
+        'account': {
+            'name': user.full_name,
+            'has_telegram': bool(user.telegram_id),
+            'has_email': bool(user.email and user.email_verified),
+        },
         'plan': {
             **_plan(user, sub, now),
             'month_price_kopeks': await _month_price(sub.tariff, user, sub.device_limit) if sub else None,
@@ -296,12 +434,13 @@ async def state(me: Me, db: Db) -> dict[str, Any]:
     }
 
 
-# ---------- paying for a renewal
+# ---------- paying
 
 
 class NewOrder(BaseModel):
     order_id: UUID
-    kind: Literal['renew']
+    kind: Literal['renew', 'buy']
+    plan_id: str | None = Field(default=None, max_length=12)  # which tariff to buy; a renewal keeps its own
     days: int = Field(ge=1, le=3660)
     price_kopeks: int = Field(ge=0)
     to_pay_kopeks: int = Field(ge=0)
@@ -315,11 +454,48 @@ def _renewable(user: User, sub: Subscription | None) -> bool:
     )
 
 
+async def _for_sale(db: AsyncSession, user: User) -> list[dict[str, Any]]:
+    """More time on one's own tariff, or every tariff for a person who has not paid yet. Nothing means «on the site»."""
+    sub, now = user.subscription, datetime.now(UTC)
+    if _renewable(user, sub):
+        return [
+            {
+                'id': str(sub.tariff_id),
+                'current': True,
+                'devices': sub.device_limit,
+                'white_lists_gb': sub.traffic_limit_gb or None,
+                'offers': await renewal_offers(db, user, sub),
+            }
+        ]
+    if (
+        not settings.is_yookassa_enabled()
+        or not settings.is_tariffs_mode()
+        or settings.is_multi_tariff_enabled()
+        or _plan(user, sub, now)['action'] != 'choose'
+        or not can_buy(sub, now)
+    ):
+        return []
+    group = pricing_engine.resolve_promo_group(user)
+    found = [
+        {
+            'id': str(t.id),
+            'current': False,
+            'devices': t.device_limit or None,
+            'white_lists_gb': t.traffic_limit_gb or None,
+            'offers': await purchase_offers(db, user, sub, t),
+        }
+        for t in await get_tariffs_for_user(db, group.id if group else None)
+        if not t.is_daily
+    ]
+    return [plan for plan in found if plan['offers']]
+
+
 def _order(o: AppOrder) -> dict[str, Any]:
     short = f'{settings.CABINET_URL.rstrip("/")}/api/app/v1/p/{o.code}' if settings.CABINET_URL else None
     return {
         'order_id': o.id,
-        'kind': 'renew',
+        'kind': o.kind,
+        'plan_id': str(o.tariff_id),
         'status': 'waiting' if o.status == 'created' else o.status,  # without pay_url the app repeats its request
         'reason': o.reason,
         'days': o.days,
@@ -350,21 +526,7 @@ async def _last_order(db: AsyncSession, device: AppDevice) -> dict[str, Any] | N
 
 @client_app.get('/plans')
 async def plans(me: Me, db: Db) -> dict[str, Any]:
-    """What can be paid for in the app: only more time on the person's own tariff yet. Nothing means «on the site»."""
-    user, sub = me[1], me[1].subscription
-    if not _renewable(user, sub):
-        return {'plans': []}
-    return {
-        'plans': [
-            {
-                'id': str(sub.tariff_id),
-                'current': True,
-                'devices': sub.device_limit,
-                'white_lists_gb': sub.traffic_limit_gb or None,
-                'offers': await renewal_offers(db, user, sub),
-            }
-        ]
-    }
+    return {'plans': await _for_sale(db, me[1])}
 
 
 @client_app.post('/orders')
@@ -378,17 +540,33 @@ async def new_order(body: NewOrder, me: Me, db: Db) -> dict[str, Any]:
     if order:
         if order.user_id != user.id:
             raise ApiError(404, 'not_found')
-        if (order.days, order.price_kopeks, order.to_pay_kopeks) != (body.days, body.price_kopeks, body.to_pay_kopeks):
+        asked = (body.kind, body.plan_id or str(order.tariff_id), body.days, body.price_kopeks, body.to_pay_kopeks)
+        if (order.kind, str(order.tariff_id), order.days, order.price_kopeks, order.to_pay_kopeks) != asked:
             raise ApiError(409, 'order_id_reused')
         await db.commit()  # lets the person go: ahead is a request to the bank
     else:
-        sub = user.subscription
-        if not _renewable(user, sub):
+        if body.kind == 'buy' and not body.plan_id:
+            raise ApiError(400, 'bad_request')
+        # Money must have an owner: the account of a guest lives only as long as the app is on this device.
+        if not user.telegram_id and not (user.email and user.email_verified):
+            raise ApiError(409, 'need_email')
+        for_sale = await _for_sale(db, user)
+        if not for_sale:
             raise ApiError(403, 'not_allowed')
-        offer = next((o for o in await renewal_offers(db, user, sub) if o['days'] == body.days), None)
-        if not offer or (offer['price_kopeks'], offer['to_pay_kopeks']) != (body.price_kopeks, body.to_pay_kopeks):
+        wanted = (body.kind, body.days, body.price_kopeks, body.to_pay_kopeks)
+        plan_id, offer = next(
+            (
+                (plan['id'], o)
+                for plan in for_sale
+                for o in plan['offers']
+                if (o['kind'], o['days'], o['price_kopeks'], o['to_pay_kopeks']) == wanted
+                and body.plan_id in (None, plan['id'])
+            ),
+            (None, None),
+        )
+        if not offer:
             raise ApiError(409, 'price_changed')
-        order = await create_order(db, order_id, user, device.hwid, sub, offer)
+        order = await create_order(db, order_id, user, device.hwid, user.subscription, int(plan_id), offer)
     if order.status in OPEN and not order.to_pay_kopeks:
         await apply_order(order_id)
     elif order.status == 'created':
@@ -416,7 +594,7 @@ async def pay_page(code: Annotated[str, Path(max_length=16)], db: Db) -> Respons
     order = await db.scalar(select(AppOrder).where(AppOrder.code == code))
     if order and order.status == 'waiting' and order.pay_url:
         return RedirectResponse(order.pay_url, 302, headers={'Cache-Control': 'no-store'})
-    return PlainTextResponse('Этот код больше не действует. Нажмите «Продлить» в Ulya ещё раз.', 404)
+    return PlainTextResponse('Этот код больше не действует. Вернитесь в Ulya и начните оплату ещё раз.', 404)
 
 
 # ---------- devices

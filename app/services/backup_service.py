@@ -33,6 +33,7 @@ from app.database.models import (
     AdvertisingCampaignRegistration,
     AppDevice,
     AppOrder,
+    AppTrial,
     BroadcastHistory,
     ButtonClickLog,
     CabinetRefreshToken,
@@ -245,6 +246,7 @@ class BackupService:
             GiftBag,
             GiftBagShare,
             GiftBagCard,
+            AppTrial,
             DeviceName,
         ]
 

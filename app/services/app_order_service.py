@@ -1,14 +1,14 @@
-"""Renewals paid right in the Ulya app.
+"""Renewals and first tariffs paid right in the Ulya app.
 
 An order is written before the invoice and keeps its price: a person pays what they were shown. The money lands
-on the balance like any top-up (payment/yookassa.py), then apply_order() charges the order's price and extends the
-subscription in one transaction, so there are either both or neither. An order that no longer fits leaves the money
+on the balance like any top-up (payment/yookassa.py), then apply_order() charges the order's price and gives the
+days in one transaction, so there are either both or neither. An order that no longer fits leaves the money
 on the balance.
 
     created -> waiting -> done
                        -> failed            canceled, expired or replaced; money that still comes is applied anyway
                        -> paid              the money came, applying it broke: tried again, five times at most
-                       -> money_on_balance  the money came, but there is nothing to renew any more
+                       -> money_on_balance  the money came, but the order does not fit any more
 """
 
 import asyncio
@@ -23,7 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
-from app.database.crud.subscription import extend_subscription, restore_reserve_grace_if_active
+from app.database.crud.server_squad import get_all_server_squads
+from app.database.crud.subscription import (
+    create_paid_subscription,
+    extend_subscription,
+    kept_on_tariff_change,
+    restore_reserve_grace_if_active,
+)
 from app.database.crud.transaction import create_transaction, emit_transaction_side_effects
 from app.database.crud.user import get_user_by_id, lock_user_for_pricing, subtract_user_balance
 from app.database.database import AsyncSessionLocal
@@ -32,6 +38,7 @@ from app.database.models import (
     PaymentMethod,
     Subscription,
     SubscriptionStatus,
+    Tariff,
     Transaction,
     TransactionType,
     User,
@@ -39,7 +46,7 @@ from app.database.models import (
 )
 from app.services.maintenance_service import maintenance_service
 from app.services.payment_service import PaymentService
-from app.services.pricing_engine import pricing_engine
+from app.services.pricing_engine import RenewalPricing, pricing_engine
 from app.services.purchase_messages import build_subscription_ready_message
 from app.services.subscription_renewal_service import with_admin_notification_service
 from app.services.subscription_service import SubscriptionService
@@ -72,13 +79,36 @@ def through_bank(price: int, balance: int) -> int:
     return 0 if balance >= price else max(price - balance, settings.YOOKASSA_MIN_AMOUNT_KOPEKS)
 
 
+def _periods(tariff: Tariff) -> list[int]:
+    return sorted(int(days) for days in tariff.period_prices or {})
+
+
 async def renewal_offers(db: AsyncSession, user: User, sub: Subscription) -> list[dict[str, Any]]:
     """More time on the person's own tariff, priced by the same engine as in the bot and on the site."""
-    now, balance = datetime.now(UTC), max(0, user.balance_kopeks)
     prices = {
-        days: await pricing_engine.calculate_renewal_price(db, sub, days, user=user)
-        for days in sorted(int(d) for d in sub.tariff.period_prices or {})
+        days: await pricing_engine.calculate_renewal_price(db, sub, days, user=user) for days in _periods(sub.tariff)
     }
+    return _offers('renew', prices, user, max(sub.end_date, datetime.now(UTC)))
+
+
+async def purchase_offers(
+    db: AsyncSession, user: User, sub: Subscription | None, tariff: Tariff
+) -> list[dict[str, Any]]:
+    """A tariff for somebody on the trial or without a subscription. The dates are those of extend_subscription()."""
+    prices = {
+        days: await pricing_engine.calculate_tariff_purchase_price(tariff, days, user=user)
+        for days in _periods(tariff)
+    }
+    start = now = datetime.now(UTC)
+    if sub and sub.tariff_id == tariff.id:
+        start = max(sub.end_date, now)
+    elif sub:
+        start = now + await kept_on_tariff_change(db, sub, now)
+    return _offers('buy', prices, user, start)
+
+
+def _offers(kind: str, prices: dict[int, RenewalPricing], user: User, start: datetime) -> list[dict[str, Any]]:
+    balance = max(0, user.balance_kopeks)
     month = prices[30].final_total if 30 in prices else 0
     offers = []
     for days, pricing in prices.items():
@@ -88,7 +118,7 @@ async def renewal_offers(db: AsyncSession, user: User, sub: Subscription) -> lis
         to_pay = through_bank(price, balance)
         offers.append(
             {
-                'kind': 'renew',
+                'kind': kind,
                 'days': days,
                 'price_kopeks': price,
                 'save_kopeks': max(0, month * days // 30 - price),
@@ -96,7 +126,7 @@ async def renewal_offers(db: AsyncSession, user: User, sub: Subscription) -> lis
                 'to_pay_kopeks': to_pay,
                 'from_balance_kopeks': max(0, price - to_pay),
                 'balance_after_kopeks': balance + to_pay - price,
-                'until': max(sub.end_date, now) + timedelta(days=days),
+                'until': start + timedelta(days=days),
             }
         )
     return offers
@@ -106,7 +136,13 @@ async def renewal_offers(db: AsyncSession, user: User, sub: Subscription) -> lis
 
 
 async def create_order(
-    db: AsyncSession, order_id: str, user: User, hwid: str, sub: Subscription, offer: dict[str, Any]
+    db: AsyncSession,
+    order_id: str,
+    user: User,
+    hwid: str,
+    sub: Subscription | None,
+    tariff_id: int,
+    offer: dict[str, Any],
 ) -> AppOrder:
     """The caller holds the lock on the person: the price and the balance in the offer are still true."""
     now = datetime.now(UTC)
@@ -119,8 +155,9 @@ async def create_order(
         id=order_id,
         user_id=user.id,
         hwid=hwid,
-        subscription_id=sub.id,
-        tariff_id=sub.tariff_id,
+        kind=offer['kind'],
+        subscription_id=sub.id if sub else None,
+        tariff_id=tariff_id,
         days=offer['days'],
         price_kopeks=offer['price_kopeks'],
         to_pay_kopeks=offer['to_pay_kopeks'],
@@ -133,7 +170,7 @@ async def create_order(
     )
     db.add(order)
     await db.commit()
-    logger.info('App order', order_id=order_id, user_id=user.id, days=order.days, to_pay_kopeks=order.to_pay_kopeks)
+    logger.info('App order', order_id=order_id, user_id=user.id, kind=order.kind, days=order.days)
     return order
 
 
@@ -147,6 +184,10 @@ async def _payment(db: AsyncSession, order: AppOrder) -> YooKassaPayment | None:
     )
 
 
+def _name(order: AppOrder) -> str:
+    return 'Покупка подписки' if order.kind == 'buy' else 'Продление подписки'
+
+
 async def make_invoice(db: AsyncSession, order: AppOrder, user: User) -> None:
     """The number of the order is YooKassa's idempotence key: asked again, it gives the same invoice."""
     payment = await _payment(db, order)
@@ -157,7 +198,7 @@ async def make_invoice(db: AsyncSession, order: AppOrder, user: User) -> None:
             db=db,
             user_id=user.id,
             amount_kopeks=order.to_pay_kopeks,
-            description=settings.get_custom_payment_description(f'Продление подписки на {order.days} дней ({who})'),
+            description=settings.get_custom_payment_description(f'{_name(order)} на {order.days} дней ({who})'),
             metadata={'app_order_id': order.id, 'purpose': 'app_order'},
             idempotence_key=order.id,
         )
@@ -174,18 +215,52 @@ async def make_invoice(db: AsyncSession, order: AppOrder, user: User) -> None:
 # ---------- the money has come
 
 
-def _why_not(order: AppOrder, user: User, sub: Subscription | None, now: datetime) -> str | None:
-    if not sub or sub.tariff_id != order.tariff_id or sub.status == SubscriptionStatus.PENDING.value:
+def can_buy(sub: Subscription | None, now: datetime) -> bool:
+    """Not for a paid subscription that still goes on: changing its tariff is another thing, with another price."""
+    return not sub or (
+        (sub.is_trial or not sub.tariff_id or sub.end_date <= now) and sub.status != SubscriptionStatus.PENDING.value
+    )
+
+
+def _why_not(
+    order: AppOrder, user: User, sub: Subscription | None, tariff: Tariff | None, now: datetime
+) -> str | None:
+    if order.kind == 'buy':
+        fits = tariff and tariff.is_active and can_buy(sub, now)
+    else:
+        fits = sub and sub.tariff_id == order.tariff_id and sub.status != SubscriptionStatus.PENDING.value
+    if not fits:
         return 'plan_changed'
-    if user.restriction_subscription or (sub.status == SubscriptionStatus.DISABLED.value and sub.end_date > now):
+    if user.restriction_subscription or (
+        sub and sub.status == SubscriptionStatus.DISABLED.value and sub.end_date > now
+    ):
         return 'not_allowed'
     if not balance_covers_price(user.balance_kopeks, order.price_kopeks):
         return 'balance_spent'
     return None
 
 
+async def _give_tariff(
+    db: AsyncSession, user_id: int, sub: Subscription | None, tariff: Tariff, days: int
+) -> Subscription:
+    squads = list(tariff.allowed_squads or [])
+    if not squads:  # an empty list means every server
+        servers, _count = await get_all_server_squads(db, available_only=True, limit=10000)
+        squads = [s.squad_uuid for s in servers if s.squad_uuid and s.squad_uuid != settings.RESERVE_SQUAD_UUID]
+    plan = {
+        'tariff_id': tariff.id,
+        'traffic_limit_gb': tariff.traffic_limit_gb,
+        'device_limit': tariff.device_limit,
+        'connected_squads': squads,
+        'commit': False,
+    }
+    if sub:
+        return await extend_subscription(db, sub, days, **plan)  # the same link: nothing to set up again
+    return await create_paid_subscription(db, user_id, days, **plan)
+
+
 async def apply_order(order_id: str) -> bool:
-    """Spend the money on the balance on the renewal. Any number of calls gives one renewal. True when it is done."""
+    """Spend the money on the balance on the order. Any number of calls gives the days once. True when it is done."""
     async with AsyncSessionLocal() as db:
         try:
             order = await db.get(AppOrder, order_id)
@@ -195,20 +270,27 @@ async def apply_order(order_id: str) -> bool:
             await db.refresh(order, with_for_update=True)
             if order.status in ('done', 'money_on_balance'):
                 return order.status == 'done'
+            buying = order.kind == 'buy'
+            which = [Subscription.user_id == user.id]
+            if not buying:  # a purchase looks at what the person has now: the accounts may have been joined meanwhile
+                which.append(Subscription.id == order.subscription_id)
             sub = await db.scalar(
                 select(Subscription)
-                .where(Subscription.id == order.subscription_id, Subscription.user_id == user.id)
+                .where(*which)
+                .order_by(Subscription.end_date.desc())
+                .limit(1)
                 .with_for_update()
                 .execution_options(populate_existing=True)
             )
+            tariff = await db.get(Tariff, order.tariff_id)
             now = datetime.now(UTC)
-            if reason := _why_not(order, user, sub, now):
+            if reason := _why_not(order, user, sub, tariff, now):
                 order.status, order.reason = 'money_on_balance', reason
                 await db.commit()
                 logger.warning('App order does not fit, the money is on the balance', order_id=order_id, reason=reason)
                 return False
 
-            text = f'Продление подписки на {order.days} дней в приложении Ulya'
+            text = f'{_name(order)} на {order.days} дней в приложении Ulya'
             if not await subtract_user_balance(
                 db,
                 user,
@@ -228,16 +310,21 @@ async def apply_order(order_id: str) -> bool:
                 PaymentMethod.BALANCE,
                 commit=False,
             )
-            on_reserve = restore_reserve_grace_if_active(sub)
-            old_end = sub.end_date
+            old_end = sub.end_date if sub else now
+            was_trial = bool(sub and sub.is_trial)
             was_off = old_end <= now or sub.status in (
                 SubscriptionStatus.EXPIRED.value,
                 SubscriptionStatus.DISABLED.value,
                 SubscriptionStatus.LIMITED.value,
             )
-            await extend_subscription(db, sub, order.days, commit=False)
+            new_squads = bool(sub and restore_reserve_grace_if_active(sub)) or buying
+            if buying:
+                sub = await _give_tariff(db, user.id, sub, tariff, order.days)
+            else:
+                await extend_subscription(db, sub, order.days, commit=False)
             sub.panel_retry_since = now  # should the bot stop right here, the monitoring loop tells the panel
-            order.status, order.reason, order.paid_until = 'done', None, sub.end_date
+            order.status, order.reason = 'done', None
+            order.subscription_id, order.paid_until = sub.id, sub.end_date
             await db.commit()
         except Exception as e:
             await db.rollback()
@@ -245,8 +332,8 @@ async def apply_order(order_id: str) -> bool:
             await _try_later(db, order_id)
             return False
 
-    reset_traffic = was_off and settings.RESET_TRAFFIC_ON_PAYMENT
-    in_background(_finish(order_id, transaction.id, old_end, reset_traffic, on_reserve))
+    reset_traffic = buying or (was_off and settings.RESET_TRAFFIC_ON_PAYMENT)  # a bought tariff starts from zero
+    in_background(_finish(order_id, transaction.id, old_end, reset_traffic, new_squads, was_trial))
     return True
 
 
@@ -260,11 +347,15 @@ async def _try_later(db: AsyncSession, order_id: str) -> None:
     await db.commit()
     if gave_up:
         logger.critical(
-            'Paid in the app, but not renewed: the money is on the balance', order_id=order_id, user_id=order.user_id
+            'Paid in the app, but the days were not given: the money is on the balance',
+            order_id=order_id,
+            user_id=order.user_id,
         )
 
 
-async def _finish(order_id: str, transaction_id: int, old_end: datetime, reset_traffic: bool, on_reserve: bool) -> None:
+async def _finish(
+    order_id: str, transaction_id: int, old_end: datetime, reset_traffic: bool, new_squads: bool, was_trial: bool
+) -> None:
     """The panel and the messages. The app already knows that it is paid and does not wait for them."""
     try:
         async with AsyncSessionLocal() as db:
@@ -277,10 +368,11 @@ async def _finish(order_id: str, transaction_id: int, old_end: datetime, reset_t
                 .where(Subscription.id == order.subscription_id)
             )
             in_panel = sub.remnawave_uuid if settings.is_multi_tariff_enabled() else user.remnawave_uuid
-            reset = {'reset_traffic': reset_traffic, 'reset_reason': 'subscription renewal'}
+            buying = order.kind == 'buy'
+            reset = {'reset_traffic': reset_traffic, 'reset_reason': 'app order'}
             try:
                 if in_panel:
-                    await SubscriptionService().update_remnawave_user(db, sub, sync_squads=on_reserve, **reset)
+                    await SubscriptionService().update_remnawave_user(db, sub, sync_squads=new_squads, **reset)
                 else:
                     await SubscriptionService().create_remnawave_user(db, sub, **reset)
             except Exception as e:
@@ -299,7 +391,11 @@ async def _finish(order_id: str, transaction_id: int, old_end: datetime, reset_t
             if bot and user.telegram_id:
                 try:
                     message, keyboard = build_subscription_ready_message(
-                        user, sub, renewed=True, price_kopeks=order.price_kopeks, topup_kopeks=order.to_pay_kopeks
+                        user,
+                        sub,
+                        renewed=not buying,
+                        price_kopeks=order.price_kopeks,
+                        topup_kopeks=order.to_pay_kopeks,
                     )
                     await send_banner_message(
                         bot,
@@ -311,13 +407,28 @@ async def _finish(order_id: str, transaction_id: int, old_end: datetime, reset_t
                     )
                 except Exception as e:
                     logger.warning('App order: no message to the person', order_id=order_id, error=e)
-            await with_admin_notification_service(
-                lambda service: service.send_subscription_extension_notification(
-                    db, user, sub, transaction, order.days, old_end, balance_after=user.balance_kopeks
+            if buying:
+                await with_admin_notification_service(
+                    lambda service: service.send_subscription_purchase_notification(
+                        db,
+                        user,
+                        sub,
+                        transaction,
+                        order.days,
+                        was_trial_conversion=was_trial,
+                        amount_kopeks=order.price_kopeks,
+                        purchase_type='first_purchase',
+                        source='Приложение Ulya',
+                    )
                 )
-            )
+            else:
+                await with_admin_notification_service(
+                    lambda service: service.send_subscription_extension_notification(
+                        db, user, sub, transaction, order.days, old_end, balance_after=user.balance_kopeks
+                    )
+                )
     except Exception as e:
-        logger.error('App order: renewed, but not everyone was told', order_id=order_id, error=e)
+        logger.error('App order: done, but not everyone was told', order_id=order_id, error=e)
 
 
 # ---------- the money nobody told us about

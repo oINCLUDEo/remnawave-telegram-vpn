@@ -151,6 +151,7 @@ class Settings(BaseSettings):
     TRIAL_ACTIVATION_PRICE: int = 0
     TRIAL_USER_TAG: str | None = None
     TRIAL_DISABLED_FOR: str = 'none'  # none, email, telegram, all
+    APP_GUEST_DAILY_LIMIT: int = 0  # new people a day who take the trial in the Ulya app without signing in, 0 = off
     DEFAULT_TRAFFIC_LIMIT_GB: int = 100
     DEFAULT_DEVICE_LIMIT: int = 1
     DEFAULT_TRAFFIC_RESET_STRATEGY: str = 'MONTH'

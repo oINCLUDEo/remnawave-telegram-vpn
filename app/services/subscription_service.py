@@ -425,6 +425,19 @@ class SubscriptionService:
             except Exception:
                 pass
 
+        username = settings.format_remnawave_username(
+            full_name=user.full_name,
+            username=user.username,
+            telegram_id=user.telegram_id,
+            email=user.email,
+            user_id=user.id,
+        )
+        # A guest of the Ulya app has only the name to be found by: without it one lost answer
+        # of the panel would leave the name taken and every repeat refused.
+        if not existing_users and not user.telegram_id and not user.email and username.endswith(f'id_{user.id}'):
+            same_name = await api.get_user_by_username(username)
+            existing_users = [same_name] if same_name else []
+
         common_kwargs = dict(
             status=UserStatus.ACTIVE,
             # Панель отклоняет expireAt в прошлом — подстраховываемся минимальным
@@ -459,13 +472,6 @@ class SubscriptionService:
             return updated_user
 
         logger.info('🆕 Создаем нового пользователя в панели для', _format_user_log=self._format_user_log(user))
-        username = settings.format_remnawave_username(
-            full_name=user.full_name,
-            username=user.username,
-            telegram_id=user.telegram_id,
-            email=user.email,
-            user_id=user.id,
-        )
         updated_user = await api.create_user(username=username, **common_kwargs)
         if reset_traffic:
             await self._reset_user_traffic(api, updated_user.uuid, user, reset_reason)
