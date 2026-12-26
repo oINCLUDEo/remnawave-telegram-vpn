@@ -34,6 +34,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     InlineQueryResultCachedPhoto,
     InputMediaPhoto,
+    InputSticker,
     SwitchInlineQueryChosenChat,
     TelegramObject,
 )
@@ -87,9 +88,11 @@ INLINE_QUERY = 'нажмите на мешок выше'  # stands in the input 
 
 _PICTURES = Path(__file__).resolve().parents[2] / 'assets' / 'gift_bag'
 _PHOTOS_KEY = 'GIFT_BAG_PHOTOS'
+_PHOTOS = ('0', '1', '2', '3', '4', '5', 'banner')  # the bag by shares left, and the banner of the mailing
+_EMOJI = {'bag': '🎒', 'mandarin': '🍊'}  # our own emoji → the usual one, seen where ours is not drawn
 _LIVE = (SubscriptionStatus.ACTIVE.value, SubscriptionStatus.TRIAL.value, SubscriptionStatus.LIMITED.value)
 
-_photo_ids: dict[str, str] = {}
+_photo_ids: dict[str, str] = {}  # and the ids of our emoji
 _panel_asked: dict[int, float] = {}  # share id → when the panel was last asked about it
 _mailing: asyncio.Task | None = None
 
@@ -98,24 +101,65 @@ _mailing: asyncio.Task | None = None
 
 
 async def load_photos(db: AsyncSession) -> dict[str, str]:
-    """Telegram's ids of the six pictures. A card in someone else's chat can only show an uploaded picture."""
+    """Telegram's ids of the pictures. A card in someone else's chat can only show an uploaded picture."""
     if not _photo_ids:
         _photo_ids.update(json.loads(await get_setting_value(db, _PHOTOS_KEY) or '{}'))
     return _photo_ids
 
 
-async def upload_photos(bot: Bot, db: AsyncSession, chat_id: int) -> None:
+async def upload_photos(bot: Bot, db: AsyncSession, chat_id: int, owner_id: int) -> None:
+    """*owner_id*: whose emoji set it will be, Telegram makes no set without an owner."""
     messages = await bot.send_media_group(
-        chat_id, [InputMediaPhoto(media=FSInputFile(_PICTURES / f'{left}.jpg')) for left in range(6)]
+        chat_id, [InputMediaPhoto(media=FSInputFile(_PICTURES / f'{name}.jpg')) for name in _PHOTOS]
     )
+    ids = {name: message.photo[-1].file_id for name, message in zip(_PHOTOS, messages, strict=True)}
+    ids |= await _make_emoji(bot, owner_id)
     _photo_ids.clear()
-    _photo_ids.update({str(left): message.photo[-1].file_id for left, message in enumerate(messages)})
+    _photo_ids.update(ids)
     await upsert_system_setting(db, _PHOTOS_KEY, json.dumps(_photo_ids), 'Картинки новогоднего мешка')
     await db.commit()
 
 
-def _photo(left: int) -> str | FSInputFile:
-    return _photo_ids.get(str(left)) or FSInputFile(_PICTURES / f'{left}.jpg')
+async def _make_emoji(bot: Bot, owner_id: int) -> dict[str, str]:
+    """The ids of our own emoji. The set is made once; without it the mailing has the usual emoji."""
+    name = f'ulya_meshok_by_{(await bot.me()).username}'
+    try:
+        try:
+            emoji_set = await bot.get_sticker_set(name)
+        except TelegramBadRequest:  # not made yet
+            await bot.create_new_sticker_set(
+                user_id=owner_id,
+                name=name,
+                title='Новый год с Ulya',
+                stickers=[
+                    InputSticker(sticker=FSInputFile(_PICTURES / f'{key}.png'), format='static', emoji_list=[emoji])
+                    for key, emoji in _EMOJI.items()
+                ],
+                sticker_type='custom_emoji',
+            )
+            emoji_set = await bot.get_sticker_set(name)
+    except TelegramAPIError as error:
+        logger.error('The gift bag has no emoji of its own', error=error)
+        return {}
+    return {key: sticker.custom_emoji_id for key, sticker in zip(_EMOJI, emoji_set.stickers, strict=False)}
+
+
+def has_photos() -> bool:
+    """False also when the pictures were uploaded before the banner was added."""
+    return all(name in _photo_ids for name in _PHOTOS)
+
+
+def has_emoji() -> bool:
+    return all(key in _photo_ids for key in _EMOJI)
+
+
+def _photo(name: int | str) -> str | FSInputFile:
+    return _photo_ids.get(str(name)) or FSInputFile(_PICTURES / f'{name}.jpg')
+
+
+def _emoji(key: str) -> str:
+    emoji_id = _photo_ids.get(key)
+    return f'<tg-emoji emoji-id="{emoji_id}">{_EMOJI[key]}</tg-emoji>' if emoji_id else _EMOJI[key]
 
 
 # ---------- the bag
@@ -751,7 +795,10 @@ async def send_bag(bot: Bot, user_id: int) -> bool:
         delivered = True
         try:
             await bot.send_photo(
-                telegram_id, _photo(5), caption=words.OWNER_INTRO, reply_markup=_keyboard(throw_button())
+                telegram_id,
+                _photo('banner'),
+                caption=words.owner_intro(_emoji('bag'), _emoji('mandarin')),
+                reply_markup=_keyboard(throw_button()),
             )
         except (TelegramForbiddenError, TelegramBadRequest) as error:
             if isinstance(error, TelegramBadRequest) and 'chat not found' not in str(error).lower():

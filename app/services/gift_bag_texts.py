@@ -35,13 +35,15 @@ OWN_BAG = _t('Это ваш мешок, тянуть из него могут т
 CLOSED = 'Праздники кончились, мешок закрыт'
 BROKEN = 'Не получилось вытащить дни. Попробуйте ещё раз через минуту'
 
-OWNER_INTRO = _t(
-    """🚨 <b>ДЕДА МОРОЗА ЗАБЛОКИРОВАЛИ</b>
 
-Подмените его и раздайте подарки~🎅
-<blockquote>Друзьям: <b>100~дней VPN</b> на пятерых
-Вам: <b>10~дней</b> за каждого, кто подключится</blockquote>"""
-)
+def owner_intro(bag: str, mandarin: str) -> str:
+    """Under the banner that says «Деда Мороза заблокировали». The two emoji are the campaign's own."""
+    return _t(
+        f"""🎅 <b>Подмените Деда Мороза</b>
+<blockquote>{bag} Друзьям: <b>100~дней VPN</b> на пятерых
+{mandarin} Вам: <b>10~дней</b> за подключение друга</blockquote>"""
+    )
+
 
 # The card goes out from the owner's name, into a chat or to one friend: «у меня», and neither «ты» nor «вы».
 _CARD_FULL = _t(

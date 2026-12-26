@@ -25,7 +25,8 @@ _HELP = (
 async def _panel(message: types.Message, db: AsyncSession) -> tuple[str, types.InlineKeyboardMarkup]:
     numbers = await gift_bag_service.stats(db)
     tariff = await gift_bag_service.get_bag_tariff(db)
-    photos = await gift_bag_service.load_photos(db)
+    await gift_bag_service.load_photos(db)
+    photos, emoji = gift_bag_service.has_photos(), gift_bag_service.has_emoji()
     inline_on = (await message.bot.get_me()).supports_inline_queries
     if tariff:
         traffic = f'{tariff.traffic_limit_gb} ГБ' if tariff.traffic_limit_gb else 'без лимита'
@@ -37,6 +38,7 @@ async def _panel(message: types.Message, db: AsyncSession) -> tuple[str, types.I
         '',
         f'Дни какого тарифа: {gift}',
         f'Картинки: {"загружены" if photos else "не загружены"}',
+        f'Свои эмодзи: {"созданы" if emoji else "не созданы, в рассылке будут обычные"}',
         f'Карточки в чатах: {"включены" if inline_on else "выключены, нужен /setinline у @BotFather"}',
         '',
         f'Ждут сообщения: {numbers["to_send"]}',
@@ -48,13 +50,13 @@ async def _panel(message: types.Message, db: AsyncSession) -> tuple[str, types.I
         _HELP,
     ]
     rows = [[types.InlineKeyboardButton(text='Обновить', callback_data='gift_bag_admin:show')]]
-    if not photos:
+    if not photos or not emoji:
         rows.insert(0, [types.InlineKeyboardButton(text='Загрузить картинки', callback_data='gift_bag_admin:photos')])
-    elif gift_bag_service.is_mailing():
+    if gift_bag_service.is_mailing():
         lines.insert(2, '<b>Рассылка идёт.</b>\n')
     elif gift_bag_service.is_over():
         lines.insert(2, '<b>Акция закончилась.</b>\n')
-    elif tariff and inline_on and numbers['to_send']:
+    elif photos and tariff and inline_on and numbers['to_send']:
         rows.insert(
             0,
             [
@@ -85,7 +87,8 @@ async def gift_bag_command(message: types.Message, db_user: User, db: AsyncSessi
     if not user or not user.telegram_id:
         await message.answer('Такого человека в боте нет.')
         return
-    if not await gift_bag_service.load_photos(db):
+    await gift_bag_service.load_photos(db)
+    if not gift_bag_service.has_photos():
         await message.answer('Сначала загрузите картинки: /meshok')
         return
     delivered = await gift_bag_service.send_bag(message.bot, user.id)
@@ -106,7 +109,7 @@ async def gift_bag_button(callback: types.CallbackQuery, db_user: User, db: Asyn
     action = callback.data.split(':', 1)[1]
     if action == 'photos':
         await callback.answer('Загружаю…')
-        await gift_bag_service.upload_photos(callback.bot, db, callback.message.chat.id)
+        await gift_bag_service.upload_photos(callback.bot, db, callback.message.chat.id, callback.from_user.id)
     elif action == 'ask':
         numbers = await gift_bag_service.stats(db)
         await callback.message.answer(
