@@ -850,6 +850,8 @@ class RemnaWaveWebhookService:
 
         if subscription.status != SubscriptionStatus.EXPIRED.value:
             await expire_subscription(db, subscription)
+            if subscription.status != SubscriptionStatus.EXPIRED.value:
+                return  # renewed at this very moment
             logger.info('Webhook: subscription expired for user', subscription_id=subscription.id, user_id=user.id)
         else:
             await db.commit()

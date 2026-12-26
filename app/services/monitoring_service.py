@@ -395,6 +395,13 @@ class MonitoringService:
         cleaned = 0
 
         for subscription in subscriptions:
+            await db.refresh(subscription, ['end_date'])
+            if subscription.end_date and subscription.end_date > datetime.now(UTC):
+                # Paid, only the mark stayed: the access is not to be cut, the paid servers go back.
+                await subscription_service.update_remnawave_user(db, subscription)
+                cleaned += 1
+                continue
+
             remnawave_uuid = (
                 getattr(subscription, 'remnawave_uuid', None)
                 if settings.is_multi_tariff_enabled()
@@ -472,6 +479,8 @@ class MonitoringService:
                 _tariff_name = subscription.tariff.name if getattr(subscription, 'tariff', None) else None
 
                 await expire_subscription(db, subscription)
+                if subscription.status != SubscriptionStatus.EXPIRED.value:
+                    continue  # paid while the bot was going through the list
 
                 user = await get_user_by_id(db, subscription.user_id)
 

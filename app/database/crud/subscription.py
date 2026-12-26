@@ -1449,11 +1449,19 @@ async def remove_subscription_servers(db: AsyncSession, subscription_id: int, se
 
 
 async def expire_subscription(db: AsyncSession, subscription: Subscription) -> Subscription:
-    subscription.status = SubscriptionStatus.EXPIRED.value
-    subscription.updated_at = datetime.now(UTC)
-
+    """Marks the subscription as expired, unless it was renewed after *subscription* was loaded: check the status."""
+    now = datetime.now(UTC)
+    expired = await db.execute(
+        update(Subscription)
+        .where(Subscription.id == subscription.id, Subscription.end_date <= now)
+        .values(status=SubscriptionStatus.EXPIRED.value, updated_at=now)
+    )
+    renewed_meanwhile = expired.rowcount == 0
     await db.commit()
     await db.refresh(subscription)
+    if renewed_meanwhile:
+        logger.info('⏩ Подписку успели продлить, истёкшей не помечаем', subscription_id=subscription.id)
+        return subscription
 
     logger.info('⏰ Подписка пользователя помечена как истёкшая', user_id=subscription.user_id)
     return subscription

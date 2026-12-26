@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 from aiogram.exceptions import TelegramForbiddenError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -219,6 +219,12 @@ class SubscriptionService:
             except Exception:
                 pass  # tariff может быть None или уже загружен
 
+            if subscription.end_date > datetime.now(UTC):
+                from app.database.crud.subscription import restore_reserve_grace_if_active
+
+                restore_reserve_grace_if_active(subscription, preserve_end_date=True)
+            await self._ensure_paid_squads(db, subscription)
+
             user_tag = self._resolve_user_tag(subscription)
 
             # Определяем внешний сквад из тарифа
@@ -286,6 +292,24 @@ class SubscriptionService:
                 await db.commit()
         except Exception as e:
             logger.error('Не удалось запланировать повтор отправки в панель', error=e)
+
+    @staticmethod
+    async def _ensure_paid_squads(db: AsyncSession, subscription: Subscription) -> None:
+        """With no squads, or only the reserve one, there is nothing to put back: take the tariff's."""
+        reserve = settings.RESERVE_SQUAD_UUID
+        if set(subscription.connected_squads or []) - {reserve} or not subscription.tariff:
+            return
+        squads = list(subscription.tariff.allowed_squads or [])
+        if not squads:  # an empty list means every server
+            servers, _count = await get_all_server_squads(db, available_only=True, limit=10000)
+            squads = [server.squad_uuid for server in servers if server.squad_uuid]
+        if squads := [squad for squad in squads if squad != reserve]:
+            subscription.connected_squads = squads
+
+    @staticmethod
+    def _is_on_reserve_squad(panel_user: RemnaWaveUser) -> bool:
+        squads = [squad.get('uuid') for squad in panel_user.active_internal_squads or []]
+        return squads == [settings.RESERVE_SQUAD_UUID]
 
     async def _create_or_update_remnawave_user_multi(
         self,
@@ -540,6 +564,9 @@ class SubscriptionService:
                     current_time=current_time,
                 )
 
+            if is_actually_active:
+                await self._ensure_paid_squads(db, subscription)
+
             user_tag = self._resolve_user_tag(subscription)
 
             # Определяем внешний сквад из тарифа
@@ -588,6 +615,24 @@ class SubscriptionService:
                     update_kwargs['external_squad_uuid'] = ext_squad_uuid
 
                 updated_user = await api.update_user(**update_kwargs)
+
+                # The bot forgets that a person is on the reserve squad when the reserve days are
+                # over, the panel does not. Whoever paid after that got the days without the
+                # servers. So look at what the panel holds, not only at the bot's own mark.
+                if is_actually_active and subscription.connected_squads and self._is_on_reserve_squad(updated_user):
+                    logger.warning(
+                        'Подписка оплачена, а в панели остался резервный сквад: возвращаем оплаченные серверы',
+                        subscription_id=subscription.id,
+                        user_id=subscription.user_id,
+                    )
+                    updated_user = await api.update_user(
+                        uuid=remnawave_uuid, active_internal_squads=subscription.connected_squads
+                    )
+                    await db.execute(
+                        update(Subscription)
+                        .where(Subscription.id == subscription.id)
+                        .values(reserve_access_granted_at=None)
+                    )
 
                 if reset_traffic:
                     if settings.is_multi_tariff_enabled():
@@ -668,6 +713,8 @@ class SubscriptionService:
         Фича включается в проде через наличие `RESERVE_SQUAD_UUID` (см. `Settings.is_reserve_access_enabled_for`).
         Общий хелпер, вызывается и из вебхука user.expired, и из периодической проверки просроченных подписок
         в `monitoring_service`.
+
+        True — сообщать об окончании подписки уже не нужно: доступ выдан или человек успел продлить.
         """
         if not settings.is_reserve_access_enabled_for(user.telegram_id):
             return False
@@ -685,7 +732,26 @@ class SubscriptionService:
 
         from datetime import UTC, datetime, timedelta
 
-        grace_expire_at = datetime.now(UTC) + timedelta(days=settings.RESERVE_GRACE_DAYS)
+        now = datetime.now(UTC)
+        grace_expire_at = now + timedelta(days=settings.RESERVE_GRACE_DAYS)
+
+        # Флаг ставим ДО обращения к панели. На каждое изменение она сразу отвечает вебхуком
+        # user.modified, и без флага бот принимал три резервных дня за оплаченный срок.
+        # Продление, пришедшее в эту же секунду, тоже увидит флаг и вернёт оплаченные серверы.
+        marked = await db.execute(
+            update(Subscription)
+            .where(
+                Subscription.id == subscription.id,
+                Subscription.end_date <= now,
+                Subscription.reserve_access_granted_at.is_(None),
+            )
+            .values(reserve_access_granted_at=now)
+        )
+        not_needed = marked.rowcount == 0
+        await db.commit()
+        await db.refresh(subscription)
+        if not_needed:  # успели продлить, или доступ только что выдала другая проверка
+            return True
 
         used_traffic_bytes: int | None = None
 
@@ -729,6 +795,8 @@ class SubscriptionService:
                 user_id=user.id,
                 exc=exc,
             )
+            subscription.reserve_access_granted_at = None
+            await db.commit()
             return False
 
         # Grace живёт ТОЛЬКО в панели. Локальная строка подписки не трогается:
@@ -742,9 +810,25 @@ class SubscriptionService:
         # складывались в reserve_original_*; восстановление этих полей при продлении
         # (restore_reserve_grace_if_active) конфликтовало с самим продлением и
         # регулярно затирало только что оплаченные дни и сквады.
-        subscription.reserve_access_granted_at = datetime.now(UTC)
+        #
+        # Пока панель отвечала, человек мог заплатить. Тогда резервный сквад только что лёг
+        # поверх оплаченных серверов: возвращаем оплаченное.
         subscription.reserve_original_used_traffic_bytes = used_traffic_bytes
         await db.commit()
+        await db.refresh(subscription)
+        if subscription.end_date > datetime.now(UTC):
+            await db.refresh(subscription, ['tariff'])
+            if subscription.tariff:  # the panel's webhook may have already brought the reserve limit into the row
+                subscription.traffic_limit_gb = (subscription.tariff.traffic_limit_gb or 0) + (
+                    subscription.purchased_traffic_gb or 0
+                )
+            logger.warning(
+                'Подписку продлили, пока выдавался резервный сквад: возвращаем оплаченные серверы',
+                subscription_id=subscription.id,
+                user_id=user.id,
+            )
+            await self.update_remnawave_user(db, subscription, sync_squads=True)
+            return True
 
         logger.info(
             'Grace-период резервного сквада активирован',
