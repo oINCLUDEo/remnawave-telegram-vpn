@@ -94,11 +94,11 @@ async def gift_bag_command(message: types.Message, db_user: User, db: AsyncSessi
     delivered = await gift_bag_service.send_bag(message.bot, user.id)
     lines = []
     if not delivered:
-        lines.append('Не дошло: человек заблокировал бот.')
+        lines.append('❌ Не дошло, человек заблокировал бот')
     elif user.id != db_user.id:  # one's own bag is already on the screen
-        lines.append('Мешок отправлен.')
+        lines.append('✅ Мешок отправлен')
     if not gift_bag_service.has_paid_subscription(user):
-        lines.append('Платной подписки нет, поэтому дни за друзей начислить будет некуда.')
+        lines.append('⚠️ Платной подписки нет, поэтому дни за друзей начислить будет некуда')
     if lines:
         await message.bot.send_message(message.chat.id, '\n'.join(lines))  # ``answer`` would add the menu banner
 

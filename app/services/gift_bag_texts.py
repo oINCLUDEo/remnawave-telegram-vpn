@@ -41,7 +41,9 @@ def owner_intro(bag: str, mandarin: str) -> str:
     return _t(
         f"""🎅 <b>Подмените Деда Мороза</b>
 <blockquote>{bag} Друзьям: <b>100~дней VPN</b> на пятерых
-{mandarin} Вам: <b>10~дней</b> за подключение друга</blockquote>"""
+{mandarin} Вам: <b>10~дней</b> за подключение друга</blockquote>
+
+Нажмите кнопку, пересылка не сработает~👇"""
     )
 
 

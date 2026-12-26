@@ -870,12 +870,12 @@ class SubscriptionService:
 
         from app.utils.formatters import format_valid_for
 
+        valid_for = format_valid_for(grace_expire_at).replace(' ', '\u00a0')  # «ещё 3 дня»
         message = (
-            '🔌 <b>Временный доступ к VPN</b>\n'
-            f'Подписка закончилась, но резервный доступ работает {format_valid_for(grace_expire_at)}, '
-            'чтобы вы успели продлить подписку.\n'
-            f'На это время доступно {settings.RESERVE_GRACE_TRAFFIC_GB} ГБ трафика. '
-            'Когда время или трафик закончатся, VPN выключится.'
+            '⚠️ <b>Подписка закончилась</b>\n\n'
+            f'<b>{valid_for[:1].upper()}{valid_for[1:]}</b> работает только Telegram, '
+            f'до {settings.RESERVE_GRACE_TRAFFIC_GB}\u00a0ГБ.\n'
+            'Остальное включится сразу после оплаты.'
         )
 
         extend_icon = ICONS['renew'].custom_emoji_id
