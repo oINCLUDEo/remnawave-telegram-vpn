@@ -261,6 +261,11 @@ async def _behind(db: AsyncSession, email: str, mine: User | None) -> User | Non
     if mine and mine.email_verified and mine.email.lower() != email:
         raise ApiError(409, 'other_account')
     owner = await get_user_by_email(db, email)
+    if owner and owner.status == UserStatus.DELETED.value:
+        # Deleting an account leaves the address on it, and nobody could sign in or add it any more.
+        owner.email, owner.email_verified = None, False
+        await db.flush()
+        owner = None
     if not owner:
         return mine
     # An address nobody has confirmed could have been written into a stranger's account by mistake or on purpose.
