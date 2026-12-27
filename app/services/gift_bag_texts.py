@@ -25,6 +25,7 @@ PULL_BUTTON = '🫳 Вытащить дни'
 TRIAL_BUTTON = '🎁 Попробовать бесплатно'
 KEEP_BUTTON = '💳 Оставить VPN'
 INLINE_TITLE = 'Мешок: 100 дней VPN на пятерых'
+GIFT_BUTTON = '🎁 Забрать 10 дней'
 
 # Popups over the card. After «Start» the same words come as a message.
 ALREADY_HAS_ULYA = _t('Этот мешок для новеньких, а у вас Ulya уже есть~🎁')
@@ -34,6 +35,9 @@ PULLED_ELSEWHERE = _t('Дни можно вытащить только один 
 OWN_BAG = _t('Это ваш мешок, тянуть из него могут только друзья~🎁')
 CLOSED = 'Праздники кончились, мешок закрыт'
 BROKEN = 'Не получилось вытащить дни. Попробуйте ещё раз через минуту'
+GIFT_TAKEN = _t('Вы уже забрали подарок~💜')
+GIFT_HAS_ULYA = _t('У вас уже есть подписка, VPN работает~💜')
+GIFT_OVER = 'Подарок больше не действует'
 
 
 def owner_intro(bag: str, mandarin: str) -> str:
@@ -178,6 +182,31 @@ def owner_not_connected(names: list[str]) -> str:
     return _t(f'🎒 <b>{_HOW_MANY[len(names)]} друзей пока без~VPN</b>\n\n{remind}\n\n{", ".join(names)}')
 
 
+# ---------- ten days for those who paid once and left
+
+
+def gift_intro(bag: str, mandarin: str) -> str:
+    """Under the banner that says «10 дней VPN в подарок»."""
+    return _t(
+        f"""🎄 <b>Включим вам VPN на праздники</b>
+<blockquote>{bag} Бесплатно, деньги не спишутся
+{mandarin} Тариф и настройки прежние</blockquote>
+
+Забрать можно до <b>10~января</b>~👇"""
+    )
+
+
+def gift_on(until: str, traffic_gb: int, same_link: bool) -> str:
+    """*same_link*: the app set up before works again by itself."""
+    gigabytes = f' Для мобильного интернета есть {traffic_gb}~ГБ.' if traffic_gb else ''
+    how = (
+        'Откройте приложение, настраивать заново не~нужно.\n\nНет приложения? Жмите сюда~👇'
+        if same_link
+        else 'Осталось подключить приложение~👇'
+    )
+    return _t(f'🎉 <b>VPN снова включён</b>\n\nРаботает до <b>{until}</b>, тариф прежний.{gigabytes}\n{how}')
+
+
 # ---------- for the admins' chat
 
 
@@ -218,6 +247,16 @@ def admin_pulled(
 🎒 <b>В мешке:</b> {in_bag}
 
 {_admin_total(pulled, connected)}"""
+
+
+def admin_gift(*, person: str, tariff: str, until: str, sent: int, taken: int) -> str:
+    return f"""🎁 <b>УШЕДШИЙ ЗАБРАЛ 10 ДНЕЙ</b>
+
+👤 <b>Кто:</b> {person}
+📦 <b>Тариф:</b> {tariff}
+📅 <b>Работает до:</b> {until}
+
+📊 <b>Всего:</b> забрали {taken} из {sent}"""
 
 
 def admin_connected(

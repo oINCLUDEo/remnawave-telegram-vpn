@@ -11,6 +11,7 @@ Whoever connects brings the owner ten days.
   it does not come again for those who had tried the VPN before.
 - All days go to the database together with ``panel_retry_since``: if the panel does not answer or the bot stops
   halfway, the monitoring loop sends them again.
+- Those who paid once and left get no bag but ten days at once, on their old tariff (``send_gift``, ``take_gift``).
 - The words are in gift_bag_texts.py, the pictures in assets/gift_bag (0.jpg is the empty bag, 5.jpg the full one).
 """
 
@@ -61,6 +62,7 @@ from app.database.models import (
     GiftBagCard,
     GiftBagShare,
     Subscription,
+    SubscriptionEvent,
     SubscriptionStatus,
     Tariff,
     User,
@@ -86,6 +88,10 @@ HURRY_FROM = UNTIL - timedelta(days=3)  # the last three days are named on the c
 
 START_PREFIX = 'meshok_'
 CALLBACK_PREFIX = 'meshok:'
+GIFT_CALLBACK = 'gift_back'
+# Kept in subscription_events: a payment clears sent_notifications, and the gift is given once.
+GIFT_SENT, GIFT_TAKEN = 'gift_back_sent', 'gift_back_taken'
+GONE_AFTER = timedelta(days=3)  # until then the reserve access works and the usual reminders come
 INLINE_QUERY = 'нажмите на мешок выше'  # stands in the input field under the picture, so it says what to do
 
 _PICTURES = Path(__file__).resolve().parents[2] / 'assets' / 'gift_bag'
@@ -813,6 +819,21 @@ def _payers():
     )
 
 
+def _gone():
+    """Those who paid once, have had no subscription for three days and have not been told about the gift yet."""
+    told = select(SubscriptionEvent.id).where(
+        SubscriptionEvent.user_id == User.id, SubscriptionEvent.event_type == GIFT_SENT
+    )
+    return select(User.id).where(
+        User.status == UserStatus.ACTIVE.value,
+        User.telegram_id.is_not(None),
+        User.has_had_paid_subscription.is_(True),
+        User.subscriptions.any(Subscription.is_trial.is_(False)),
+        ~User.subscriptions.any(Subscription.end_date > datetime.now(UTC) - GONE_AFTER),
+        ~told.exists(),
+    )
+
+
 async def stats(db: AsyncSession) -> dict[str, int]:
     async def count(query) -> int:
         return await db.scalar(select(func.count()).select_from(query.subquery())) or 0
@@ -824,6 +845,9 @@ async def stats(db: AsyncSession) -> dict[str, int]:
         'pulled': await count(select(GiftBagShare.id)),
         'pulled_new': await count(select(GiftBagShare.id).where(GiftBagShare.was_known.is_(False))),
         'connected': await count(select(GiftBagShare.id).where(GiftBagShare.connected_at.is_not(None))),
+        'gone': await count(_gone()),
+        'gift_sent': await count(select(SubscriptionEvent.id).where(SubscriptionEvent.event_type == GIFT_SENT)),
+        'gift_taken': await count(select(SubscriptionEvent.id).where(SubscriptionEvent.event_type == GIFT_TAKEN)),
     }
 
 
@@ -858,27 +882,144 @@ async def send_bag(bot: Bot, user_id: int) -> bool:
         return delivered
 
 
+async def show_gift(bot: Bot, chat_id: int) -> None:
+    await bot.send_photo(
+        chat_id,
+        FSInputFile(_PICTURES / 'gift.jpg'),
+        caption=words.gift_intro(_emoji('bag'), _emoji('mandarin')),
+        reply_markup=_keyboard(
+            InlineKeyboardButton(text=words.GIFT_BUTTON, callback_data=GIFT_CALLBACK, style=STYLE_PAY)
+        ),
+    )
+
+
+async def send_gift(bot: Bot, user_id: int) -> bool:
+    """Tells someone who left about the ten days. Raises like ``send_bag``."""
+    async with AsyncSessionLocal() as db:
+        await load_photos(db)
+        telegram_id = await db.scalar(select(User.telegram_id).where(User.id == user_id))
+        delivered = True
+        try:
+            await show_gift(bot, telegram_id)
+        except (TelegramForbiddenError, TelegramBadRequest) as error:
+            if isinstance(error, TelegramBadRequest) and 'chat not found' not in str(error).lower():
+                raise
+            logger.info('The gift did not reach the person', user_id=user_id, error=error)
+            delivered = False
+        db.add(SubscriptionEvent(user_id=user_id, event_type=GIFT_SENT))
+        await db.commit()
+        return delivered
+
+
+async def take_gift(bot: Bot, user_id: int) -> str | None:
+    """Ten days on the tariff the person had. Returns the words of a refusal, or None when the days are given."""
+    async with AsyncSessionLocal() as db:
+        user = await get_user_by_id(db, user_id)
+        subscription = _owner_subscription(user)
+        if subscription:  # two presses at once: the second waits here and finds the gift taken
+            await db.refresh(subscription, ['status', 'end_date'], with_for_update=True)
+        events = set(
+            await db.scalars(
+                select(SubscriptionEvent.event_type).where(
+                    SubscriptionEvent.user_id == user_id, SubscriptionEvent.event_type.in_([GIFT_SENT, GIFT_TAKEN])
+                )
+            )
+        )
+        if GIFT_TAKEN in events:
+            return words.GIFT_TAKEN
+        if any(_live(sub) for sub in user.subscriptions):
+            return words.GIFT_HAS_ULYA
+        if not subscription or GIFT_SENT not in events or is_over():
+            return words.GIFT_OVER
+
+        old_link = subscription.subscription_url
+        restore_reserve_grace_if_active(subscription)
+        if subscription.status == SubscriptionStatus.LIMITED.value:
+            # extend_subscription leaves a limited one limited, and here the gigabytes start anew.
+            subscription.status = SubscriptionStatus.EXPIRED.value
+        await extend_subscription(
+            db,
+            subscription,
+            REWARD_DAYS,
+            traffic_limit_gb=subscription.tariff.traffic_limit_gb if subscription.tariff else None,
+            commit=False,
+        )
+        subscription.traffic_used_gb = 0.0
+        subscription.autopay_enabled = False  # «деньги не спишутся»
+        subscription.panel_retry_since = datetime.now(UTC)
+        db.add(SubscriptionEvent(user_id=user_id, subscription_id=subscription.id, event_type=GIFT_TAKEN))
+        await db.commit()
+        subscription_id = subscription.id
+    logger.info('The gift for coming back is taken', user_id=user_id, subscription_id=subscription_id)
+    await _to_panel(subscription_id, guest=True)
+    await _tell_gift_on(bot, subscription_id, old_link)
+    return None
+
+
+async def _tell_gift_on(bot: Bot, subscription_id: int, old_link: str | None) -> None:
+    from app.keyboards.main_menu import connect_button
+
+    async with AsyncSessionLocal() as db:
+        subscription = await db.scalar(
+            select(Subscription)
+            .options(selectinload(Subscription.user), selectinload(Subscription.tariff))
+            .where(Subscription.id == subscription_id)
+        )
+        user, numbers = subscription.user, await stats(db)
+        day_and_month = format_human_date(subscription.end_date, 'ru').split()[:2]
+        text = words.gift_on(
+            '\u00a0'.join(day_and_month),
+            subscription.traffic_limit_gb,
+            same_link=bool(old_link) and subscription.subscription_url == old_link,
+        )
+        button = connect_button(
+            get_texts(user.language),
+            subscription,
+            sub_suffix=f':{subscription.id}' if settings.is_multi_tariff_enabled() else '',
+        )
+        gigabytes = f'{subscription.traffic_limit_gb} ГБ' if subscription.traffic_limit_gb else 'безлимит'
+        name = html.escape(subscription.tariff.name) if subscription.tariff else 'без тарифа'
+        for_admins = words.admin_gift(
+            person=words.admin_person(user.first_name, user.username, user.telegram_id),
+            tariff=f'{name}, устройств: {subscription.device_limit}, {gigabytes}',
+            until=format_local_datetime(subscription.end_date, '%d.%m.%Y'),
+            sent=numbers['gift_sent'],
+            taken=numbers['gift_taken'],
+        )
+    await _tell(bot, user.telegram_id, text, button)
+    service = AdminNotificationService(bot)
+    if service.is_enabled:
+        try:
+            await service.send_admin_notification(for_admins, category=NotificationCategory.TRIALS, silent=True)
+        except Exception as error:
+            logger.error('Gift bag: the admins were not told', user_id=user.id, error=error)
+
+
 def is_mailing() -> bool:
     return _mailing is not None and not _mailing.done()
 
 
-def start_mailing(bot: Bot, admin_id: int) -> bool:
+def start_mailing(bot: Bot, admin_id: int, *, gift: bool = False) -> bool:
     global _mailing
     if is_mailing() or is_over():
         return False
-    _mailing = asyncio.create_task(_mail(bot, admin_id))
+    _mailing = asyncio.create_task(_mail(bot, admin_id, gift))
     return True
 
 
-async def _mail(bot: Bot, admin_id: int) -> None:
-    """To everyone who pays. Stopped halfway, it goes on from the same place when started again."""
+async def _mail(bot: Bot, admin_id: int, gift: bool) -> None:
+    """The bag to everyone who pays, or the *gift* to those who left.
+
+    Stopped halfway, it goes on from the same place when started again.
+    """
     async with AsyncSessionLocal() as db:
-        user_ids = (await db.scalars(_payers())).all()
+        user_ids = (await db.scalars(_gone() if gift else _payers())).all()
+    send = send_gift if gift else send_bag
     delivered = failed = 0
     for user_id in user_ids:
         for _attempt in range(3):
             try:
-                if await send_bag(bot, user_id):
+                if await send(bot, user_id):
                     delivered += 1
                 else:
                     failed += 1
@@ -886,9 +1027,10 @@ async def _mail(bot: Bot, admin_id: int) -> None:
             except TelegramRetryAfter as error:
                 await asyncio.sleep(error.retry_after + 1)
             except Exception as error:
-                logger.error('The gift bag was not sent', user_id=user_id, error=error)
+                logger.error('The gift bag was not sent', user_id=user_id, gift=gift, error=error)
                 failed += 1
                 break
         await asyncio.sleep(0.06)  # Telegram takes about thirty messages a second
-    logger.info('The gift bags are sent', delivered=delivered, failed=failed)
-    await _tell(bot, admin_id, f'🎒 Мешки разосланы: {delivered}. Не дошло: {failed}.')
+    logger.info('The gift bags are sent', gift=gift, delivered=delivered, failed=failed)
+    what = '🎁 Подарки разосланы' if gift else '🎒 Мешки разосланы'
+    await _tell(bot, admin_id, f'{what}: {delivered}. Не дошло: {failed}.')

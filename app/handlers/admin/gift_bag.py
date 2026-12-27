@@ -1,4 +1,7 @@
-"""/meshok, admins only: the state of the New Year bag, one bag to one person, and the mailing to everyone who pays."""
+"""/meshok, admins only: the state of the New Year bag, one bag to one person, and the mailing to everyone who pays.
+
+Also ten days as a gift to those who paid once and left: the same panel, one person or all of them.
+"""
 
 import html
 
@@ -18,7 +21,8 @@ from app.utils.formatters import format_devices_count
 
 _HELP = (
     'Один мешок одному человеку: <code>/meshok 123456789</code> или <code>/meshok @ник</code>.\n'
-    'Себе: <code>/meshok я</code>.'
+    'Себе: <code>/meshok я</code>.\n'
+    'Подарок одному ушедшему: <code>/meshok подарок 123456789</code>.'
 )
 
 
@@ -47,6 +51,10 @@ async def _panel(message: types.Message, db: AsyncSession) -> tuple[str, types.I
         f'Вытащили дни: {numbers["pulled"]}, из них новых {numbers["pulled_new"]}',
         f'Подключились: {numbers["connected"]}',
         '',
+        '🎁 <b>10 дней тем, кто платил и ушёл</b>',
+        f'Ждут подарка: {numbers["gone"]}',
+        f'Получили сообщение: {numbers["gift_sent"]}, забрали: {numbers["gift_taken"]}',
+        '',
         _HELP,
     ]
     rows = [[types.InlineKeyboardButton(text='Обновить', callback_data='gift_bag_admin:show')]]
@@ -56,15 +64,25 @@ async def _panel(message: types.Message, db: AsyncSession) -> tuple[str, types.I
         lines.insert(2, '<b>Рассылка идёт.</b>\n')
     elif gift_bag_service.is_over():
         lines.insert(2, '<b>Акция закончилась.</b>\n')
-    elif photos and tariff and inline_on and numbers['to_send']:
-        rows.insert(
-            0,
-            [
-                types.InlineKeyboardButton(
-                    text=f'Разослать всем, кто платит: {numbers["to_send"]}', callback_data='gift_bag_admin:ask'
-                )
-            ],
-        )
+    else:
+        if numbers['gone']:
+            rows.insert(
+                0,
+                [
+                    types.InlineKeyboardButton(
+                        text=f'Подарить 10 дней ушедшим: {numbers["gone"]}', callback_data='gift_bag_admin:ask_gift'
+                    )
+                ],
+            )
+        if photos and tariff and inline_on and numbers['to_send']:
+            rows.insert(
+                0,
+                [
+                    types.InlineKeyboardButton(
+                        text=f'Разослать всем, кто платит: {numbers["to_send"]}', callback_data='gift_bag_admin:ask'
+                    )
+                ],
+            )
     return '\n'.join(lines), types.InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -78,6 +96,9 @@ async def gift_bag_command(message: types.Message, db_user: User, db: AsyncSessi
         await message.answer(text, reply_markup=markup)
         return
 
+    gift = whom.lower().startswith('подарок ')
+    if gift:
+        whom = whom.split(maxsplit=1)[1]
     if whom.lower() in ('я', 'me'):
         user = db_user
     elif whom.lstrip('@').isdigit():
@@ -86,6 +107,12 @@ async def gift_bag_command(message: types.Message, db_user: User, db: AsyncSessi
         user = await get_user_by_username(db, whom.lstrip('@'))
     if not user or not user.telegram_id:
         await message.answer('Такого человека в боте нет.')
+        return
+    if gift:
+        delivered = await gift_bag_service.send_gift(message.bot, user.id)
+        await message.bot.send_message(
+            message.chat.id, '✅ Подарок отправлен' if delivered else '❌ Не дошло, человек заблокировал бот'
+        )
         return
     await gift_bag_service.load_photos(db)
     if not gift_bag_service.has_photos():
@@ -110,15 +137,23 @@ async def gift_bag_button(callback: types.CallbackQuery, db_user: User, db: Asyn
     if action == 'photos':
         await callback.answer('Загружаю…')
         await gift_bag_service.upload_photos(callback.bot, db, callback.message.chat.id, callback.from_user.id)
-    elif action == 'ask':
+    elif action in ('ask', 'ask_gift'):
         numbers = await gift_bag_service.stats(db)
+        if action == 'ask_gift':  # the message itself first, as people will see it
+            await gift_bag_service.load_photos(db)
+            await gift_bag_service.show_gift(callback.bot, callback.message.chat.id)
+            question = f'Отправить этот подарок всем, кто платил и ушёл? Людей: <b>{numbers["gone"]}</b>.'
+        else:
+            question = f'Отправить мешок всем, кто платит? Людей: <b>{numbers["to_send"]}</b>.'
         await callback.message.answer(
-            f'Отправить мешок всем, кто платит? Людей: <b>{numbers["to_send"]}</b>.\nОтменить рассылку нельзя.',
+            f'{question}\nОтменить рассылку нельзя.',
             reply_markup=types.InlineKeyboardMarkup(
                 inline_keyboard=[
                     [
                         types.InlineKeyboardButton(
-                            text='Да, разослать', callback_data='gift_bag_admin:send', style=STYLE_DANGER
+                            text='Да, разослать',
+                            callback_data=f'gift_bag_admin:{action.replace("ask", "send")}',
+                            style=STYLE_DANGER,
                         ),
                         types.InlineKeyboardButton(text='Нет', callback_data='gift_bag_admin:no', style=STYLE_PAY),
                     ]
@@ -127,8 +162,10 @@ async def gift_bag_button(callback: types.CallbackQuery, db_user: User, db: Asyn
         )
         await callback.answer()
         return
-    elif action in ('send', 'no'):
-        started = action == 'send' and gift_bag_service.start_mailing(callback.bot, callback.from_user.id)
+    elif action in ('send', 'send_gift', 'no'):
+        started = action != 'no' and gift_bag_service.start_mailing(
+            callback.bot, callback.from_user.id, gift=action == 'send_gift'
+        )
         try:
             await callback.message.edit_reply_markup(reply_markup=None)
         except TelegramBadRequest:
@@ -149,6 +186,20 @@ async def gift_bag_button(callback: types.CallbackQuery, db_user: User, db: Asyn
         await callback.message.answer(text, reply_markup=markup)
 
 
+@error_handler
+async def take_gift_button(callback: types.CallbackQuery, db_user: User):
+    """«Забрать 10 дней» under the gift. The only button here for people, not for admins."""
+    if refusal := await gift_bag_service.take_gift(callback.bot, db_user.id):
+        await callback.answer(refusal, show_alert=True)
+        return
+    await callback.answer()
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+
+
 def register_handlers(dp: Dispatcher):
     dp.message.register(gift_bag_command, Command('meshok'))
     dp.callback_query.register(gift_bag_button, F.data.startswith('gift_bag_admin:'))
+    dp.callback_query.register(take_gift_button, F.data == gift_bag_service.GIFT_CALLBACK)
