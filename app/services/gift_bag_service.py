@@ -911,6 +911,13 @@ async def send_gift(bot: Bot, user_id: int) -> bool:
         return delivered
 
 
+def gift_refusal(user: User) -> str | None:
+    """Why this person cannot take the gift, whether or not it was sent to them."""
+    if any(_live(sub) for sub in user.subscriptions):
+        return words.GIFT_HAS_ULYA
+    return None if has_paid_subscription(user) else words.GIFT_NEVER_PAID
+
+
 async def take_gift(bot: Bot, user_id: int) -> str | None:
     """Ten days on the tariff the person had. Returns the words of a refusal, or None when the days are given."""
     async with AsyncSessionLocal() as db:
@@ -927,9 +934,11 @@ async def take_gift(bot: Bot, user_id: int) -> str | None:
         )
         if GIFT_TAKEN in events:
             return words.GIFT_TAKEN
-        if any(_live(sub) for sub in user.subscriptions):
-            return words.GIFT_HAS_ULYA
-        if not subscription or GIFT_SENT not in events or is_over():
+        if GIFT_SENT not in events:  # an admin pressed the sample above «Да, разослать»
+            return words.GIFT_SAMPLE
+        if refusal := gift_refusal(user):
+            return refusal
+        if is_over():
             return words.GIFT_OVER
 
         old_link = subscription.subscription_url

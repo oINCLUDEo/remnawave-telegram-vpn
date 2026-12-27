@@ -109,6 +109,9 @@ async def gift_bag_command(message: types.Message, db_user: User, db: AsyncSessi
         await message.answer('Такого человека в боте нет.')
         return
     if gift:
+        if refusal := gift_bag_service.gift_refusal(user):
+            await message.answer(f'❌ Не отправил: забрать не получится. Человек увидел бы «{refusal}».')
+            return
         delivered = await gift_bag_service.send_gift(message.bot, user.id)
         await message.bot.send_message(
             message.chat.id, '✅ Подарок отправлен' if delivered else '❌ Не дошло, человек заблокировал бот'
