@@ -1616,6 +1616,8 @@ class RemnaWaveWebhookService:
     async def _handle_user_not_connected(
         self, db: AsyncSession, user: User, subscription: Subscription | None, data: dict
     ) -> None:
+        if subscription and subscription.is_trial:
+            return  # MonitoringService._check_trial_not_connected tells them
         meta = data.get('_meta') or {}
         hours = meta.get('notConnectedAfterHours')
         logger.info(

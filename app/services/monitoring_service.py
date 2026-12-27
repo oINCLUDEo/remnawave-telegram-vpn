@@ -840,13 +840,13 @@ class MonitoringService:
         """«VPN ещё не подключён» an hour and a day after the trial started, if the panel saw no connection.
 
         Only someone who has used the VPN buys it, and most who never connect
-        got stuck installing the app. The panel is asked directly, so this works
-        without its webhooks; with webhooks on, the panel sends its own
-        «not connected» event and this check stays off to avoid a double.
+        got stuck installing the app. The panel is asked directly: its own
+        «not connected» event is off by default even with webhooks on, and for
+        a trial the webhook handler skips it, so nobody gets a double.
         """
         if not NotificationSettingsService.are_notifications_globally_enabled() or not self.bot:
             return
-        if settings.is_remnawave_webhook_enabled() or not self.subscription_service.is_configured:
+        if not self.subscription_service.is_configured:
             return
         if is_quiet_hours():
             return
