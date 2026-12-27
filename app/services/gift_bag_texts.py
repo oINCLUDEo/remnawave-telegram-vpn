@@ -175,3 +175,71 @@ def owner_not_connected(names: list[str]) -> str:
     if len(names) == 2:
         return _t(f'🎒 <b>{" и ".join(names)} пока без~VPN</b>\n\n{remind}')
     return _t(f'🎒 <b>{_HOW_MANY[len(names)]} друзей пока без~VPN</b>\n\n{remind}\n\n{", ".join(names)}')
+
+
+# ---------- for the admins' chat
+
+
+def admin_person(name: str | None, username: str | None, telegram_id: int | None) -> str:
+    parts = [html.escape(name or 'Без имени')]
+    if username:
+        parts.append(f'@{html.escape(username)}')
+    if telegram_id:
+        parts.append(f'<code>{telegram_id}</code>')
+    return ', '.join(parts)
+
+
+def _admin_total(pulled: int, connected: int) -> str:
+    return f'📊 <b>Всего по мешкам:</b> вытащили {pulled}, подключились {connected}'
+
+
+def admin_pulled(
+    *,
+    friend: str,
+    was_known: bool,
+    days: int,
+    until: str,
+    tariff: str,
+    owner: str,
+    left: list[int],
+    pulled: int,
+    connected: int,
+) -> str:
+    in_bag = f'осталось {len(left)} из 5 ({_prizes(left)})' if left else 'пусто, разобрали всё'
+    return f"""🎒 <b>ВЫТАЩИЛИ ДНИ ИЗ МЕШКА</b>
+
+👤 <b>Друг:</b> {friend}
+👥 <b>Статус:</b> {'🔄 Был в боте, но не платил' if was_known else '🆕 Новый'}
+🎁 <b>Вытащил:</b> {_days(days)}, до {until}
+📦 <b>Тариф:</b> {tariff}
+
+🎅 <b>Чей мешок:</b> {owner}
+🎒 <b>В мешке:</b> {in_bag}
+
+{_admin_total(pulled, connected)}"""
+
+
+def admin_connected(
+    *,
+    friend: str,
+    days: int,
+    taken_at: str,
+    owner: str,
+    owner_until: str | None,
+    was_told: bool,
+    from_bag: int,
+    pulled: int,
+    connected: int,
+) -> str:
+    reward = f'+10 дней, теперь до {owner_until}' if owner_until else '⚠️ дни не начислены, платной подписки нет'
+    not_told = '' if was_told else '\n⚠️ Сообщение хозяину не дошло'
+    return f"""✅ <b>ДРУГ ИЗ МЕШКА ПОДКЛЮЧИЛСЯ</b>
+
+👤 <b>Друг:</b> {friend}
+🎁 <b>Вытащил:</b> {_days(days)}, {taken_at}
+
+🎅 <b>Хозяин мешка:</b> {owner}
+➕ <b>Хозяину:</b> {reward}{not_told}
+🤝 <b>Подключились из этого мешка:</b> {from_bag} из 5
+
+{_admin_total(pulled, connected)}"""

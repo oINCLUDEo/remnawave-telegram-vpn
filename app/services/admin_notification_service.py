@@ -1266,6 +1266,7 @@ class AdminNotificationService:
         reply_markup: types.InlineKeyboardMarkup | None = None,
         *,
         category: NotificationCategory | None = None,
+        silent: bool = False,
     ) -> bool:
         if not self.chat_id:
             logger.warning('ADMIN_NOTIFICATIONS_CHAT_ID не настроен')
@@ -1277,6 +1278,7 @@ class AdminNotificationService:
                 'text': text,
                 'parse_mode': 'HTML',
                 'disable_web_page_preview': True,
+                'disable_notification': silent,
             }
 
             thread_id = self._resolve_topic_id(category)
@@ -1313,11 +1315,12 @@ class AdminNotificationService:
         reply_markup: types.InlineKeyboardMarkup | None = None,
         *,
         category: NotificationCategory | None = None,
+        silent: bool = False,
     ) -> bool:
         """Send a generic notification to admin chat with optional inline keyboard."""
         if not self._is_enabled():
             return False
-        return await self._send_message(text, reply_markup=reply_markup, category=category)
+        return await self._send_message(text, reply_markup=reply_markup, category=category, silent=silent)
 
     async def send_guest_purchase_notification(
         self,

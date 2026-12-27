@@ -15,6 +15,7 @@ Whoever connects brings the owner ten days.
 """
 
 import asyncio
+import html
 import json
 import secrets
 import time
@@ -68,10 +69,11 @@ from app.database.models import (
 from app.keyboards.icons import STYLE_PAY
 from app.localization.texts import get_texts
 from app.services import gift_bag_texts as words
+from app.services.admin_notification_service import AdminNotificationService, NotificationCategory
 from app.services.subscription_service import SubscriptionService
 from app.utils.cache import cache
 from app.utils.formatters import format_human_date, format_time_left
-from app.utils.timezone import is_quiet_hours
+from app.utils.timezone import format_local_datetime, is_quiet_hours
 
 
 logger = structlog.get_logger(__name__)
@@ -446,6 +448,7 @@ async def open_for_guest(bot: Bot, user: User, *, with_consent: Callable[[str], 
     await _to_panel(subscription_id, guest=True)
     await _tell_guest(bot, telegram_id, subscription_id, with_consent)
     await redraw(bot, bag_id)
+    await _tell_admins(bot, user_id)
     return True
 
 
@@ -633,12 +636,14 @@ async def tick(bot: Bot) -> None:
             continue
         online = await _is_connected(share, subscription, user)
         if online:
-            connected.append(share.id)
+            connected.append(share)
         elif online is False and not share.reminded_at and datetime.now(UTC) - share.taken_at >= REMIND_AFTER:
             idle[share.bag_id].append((share.id, words.person(user.first_name)))
 
-    for bag_id in dict.fromkeys([bag_id for share_id in connected if (bag_id := await _reward(share_id))]):
-        await _tell_connected(bot, bag_id)
+    rewarded = [(share.user_id, bag_id) for share in connected if (bag_id := await _reward(share.id))]
+    told = {bag_id: await _tell_connected(bot, bag_id) for bag_id in dict.fromkeys(bag_id for _id, bag_id in rewarded)}
+    for guest_id, bag_id in rewarded:
+        await _tell_admins(bot, guest_id, connected=True, owner_told=told[bag_id])
     if not is_quiet_hours():
         for bag_id, shares in idle.items():
             await _tell_not_connected(bot, bag_id, shares)
@@ -714,7 +719,7 @@ def has_paid_subscription(user: User) -> bool:
     return _owner_subscription(user) is not None
 
 
-async def _tell_connected(bot: Bot, bag_id: int) -> None:
+async def _tell_connected(bot: Bot, bag_id: int) -> bool:
     async with AsyncSessionLocal() as db:
         await load_photos(db)
         bag = await db.get(GiftBag, bag_id)
@@ -724,7 +729,50 @@ async def _tell_connected(bot: Bot, bag_id: int) -> None:
         is_open = not bag.closed_at and not is_over()
         text = words.owner_connected(sum(1 for share, _name in taken if share.connected_at), not left)
     buttons = [throw_button(words.THROW_MORE_BUTTON)] if left and is_open else []
-    await _show(bot, owner.telegram_id, len(left), text, *buttons)
+    return await _show(bot, owner.telegram_id, len(left), text, *buttons)
+
+
+async def _tell_admins(bot: Bot, guest_id: int, *, connected: bool = False, owner_told: bool = True) -> None:
+    """Who pulled what and who connected, for the admins' chat. A failure here never stops the campaign."""
+    service = AdminNotificationService(bot)
+    if not service.is_enabled:
+        return
+    try:
+        async with AsyncSessionLocal() as db:
+            share = await db.scalar(select(GiftBagShare).where(GiftBagShare.user_id == guest_id))
+            guest = await get_user_by_id(db, guest_id)
+            owner = await get_user_by_id(db, (await db.get(GiftBag, share.bag_id)).user_id)
+            taken, numbers = await _taken(db, share.bag_id), await stats(db)
+            common = {
+                'friend': words.admin_person(guest.first_name, guest.username, guest.telegram_id),
+                'owner': words.admin_person(owner.first_name, owner.username, owner.telegram_id),
+                'days': share.days,
+                'pulled': numbers['pulled'],
+                'connected': numbers['connected'],
+            }
+            if connected:
+                paid = _owner_subscription(owner)
+                text = words.admin_connected(
+                    **common,
+                    taken_at=format_local_datetime(share.taken_at, '%d.%m.%Y %H:%M'),
+                    owner_until=format_local_datetime(paid.end_date, '%d.%m.%Y') if paid else None,
+                    was_told=owner_told,
+                    from_bag=sum(1 for one, _name in taken if one.connected_at),
+                )
+            else:
+                subscription = await db.get(Subscription, share.subscription_id)
+                tariff = await get_tariff_by_id(db, subscription.tariff_id)
+                gigabytes = f'{subscription.traffic_limit_gb} ГБ' if subscription.traffic_limit_gb else 'безлимит'
+                text = words.admin_pulled(
+                    **common,
+                    was_known=share.was_known,
+                    until=format_local_datetime(subscription.end_date, '%d.%m.%Y'),
+                    tariff=f'{html.escape(tariff.name)}, устройств: {subscription.device_limit}, {gigabytes}',
+                    left=_left(taken),
+                )
+        await service.send_admin_notification(text, category=NotificationCategory.TRIALS, silent=True)
+    except Exception as error:
+        logger.error('Gift bag: the admins were not told', user_id=guest_id, error=error)
 
 
 async def _tell_not_connected(bot: Bot, bag_id: int, shares: list[tuple[int, str]]) -> None:
