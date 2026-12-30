@@ -12,6 +12,7 @@ Whoever connects brings the owner ten days.
 - All days go to the database together with ``panel_retry_since``: if the panel does not answer or the bot stops
   halfway, the monitoring loop sends them again.
 - Those who paid once and left get no bag but ten days at once, on their old tariff (``send_gift``, ``take_gift``).
+- An owner whose bag nobody touched for five days is reminded once, by a button in /meshok (``send_reminder``).
 - The words are in gift_bag_texts.py, the pictures in assets/gift_bag (0.jpg is the empty bag, 5.jpg the full one).
 """
 
@@ -40,7 +41,7 @@ from aiogram.types import (
     SwitchInlineQueryChosenChat,
     TelegramObject,
 )
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -89,8 +90,9 @@ HURRY_FROM = UNTIL - timedelta(days=3)  # the last three days are named on the c
 START_PREFIX = 'meshok_'
 CALLBACK_PREFIX = 'meshok:'
 GIFT_CALLBACK = 'gift_back'
-# Kept in subscription_events: a payment clears sent_notifications, and the gift is given once.
-GIFT_SENT, GIFT_TAKEN = 'gift_back_sent', 'gift_back_taken'
+# Kept in subscription_events: a payment clears sent_notifications, and the gift and the reminder come once.
+GIFT_SENT, GIFT_TAKEN, BAG_REMINDED = 'gift_back_sent', 'gift_back_taken', 'gift_bag_reminded'
+FULL_AFTER = timedelta(days=5)  # a bag nobody has touched for so long is worth a reminder
 GONE_AFTER = timedelta(days=3)  # until then the reserve access works and the usual reminders come
 INLINE_QUERY = 'нажмите на мешок выше'  # stands in the input field under the picture, so it says what to do
 
@@ -834,6 +836,36 @@ def _gone():
     )
 
 
+def _full():
+    """Those who pay and whose bag nobody has touched for five days, if they were not reminded yet.
+
+    A card is known only since the first press on it: a bag thrown into a silent chat is here too.
+    """
+    told = select(SubscriptionEvent.id).where(
+        SubscriptionEvent.user_id == User.id, SubscriptionEvent.event_type == BAG_REMINDED
+    )
+    return (
+        select(User.id)
+        .join(GiftBag, GiftBag.user_id == User.id)
+        .where(
+            User.status == UserStatus.ACTIVE.value,
+            User.telegram_id.is_not(None),
+            User.subscriptions.any(
+                and_(
+                    Subscription.is_trial.is_(False),
+                    Subscription.status.in_(_LIVE),
+                    Subscription.end_date > func.now(),
+                )
+            ),
+            GiftBag.sent_at < datetime.now(UTC) - FULL_AFTER,
+            GiftBag.closed_at.is_(None),
+            ~select(GiftBagCard.bag_id).where(GiftBagCard.bag_id == GiftBag.id).exists(),
+            ~select(GiftBagShare.id).where(GiftBagShare.bag_id == GiftBag.id).exists(),
+            ~told.exists(),
+        )
+    )
+
+
 async def stats(db: AsyncSession) -> dict[str, int]:
     async def count(query) -> int:
         return await db.scalar(select(func.count()).select_from(query.subquery())) or 0
@@ -845,6 +877,8 @@ async def stats(db: AsyncSession) -> dict[str, int]:
         'pulled': await count(select(GiftBagShare.id)),
         'pulled_new': await count(select(GiftBagShare.id).where(GiftBagShare.was_known.is_(False))),
         'connected': await count(select(GiftBagShare.id).where(GiftBagShare.connected_at.is_not(None))),
+        'full': await count(_full()),
+        'reminded': await count(select(SubscriptionEvent.id).where(SubscriptionEvent.event_type == BAG_REMINDED)),
         'gone': await count(_gone()),
         'gift_sent': await count(select(SubscriptionEvent.id).where(SubscriptionEvent.event_type == GIFT_SENT)),
         'gift_taken': await count(select(SubscriptionEvent.id).where(SubscriptionEvent.event_type == GIFT_TAKEN)),
@@ -878,6 +912,33 @@ async def send_bag(bot: Bot, user_id: int) -> bool:
             logger.info('The gift bag did not reach its owner', user_id=user_id, error=error)
             delivered = False
         bag.sent_at = datetime.now(UTC)
+        await db.commit()
+        return delivered
+
+
+async def show_reminder(bot: Bot, chat_id: int) -> None:
+    await bot.send_photo(
+        chat_id,
+        _photo(5),
+        caption=words.owner_reminder(_emoji('bag'), _emoji('mandarin')),
+        reply_markup=_keyboard(throw_button()),
+    )
+
+
+async def send_reminder(bot: Bot, user_id: int) -> bool:
+    """Tells the owner once more that the bag is still full. Raises like ``send_bag``."""
+    async with AsyncSessionLocal() as db:
+        await load_photos(db)
+        telegram_id = await db.scalar(select(User.telegram_id).where(User.id == user_id))
+        delivered = True
+        try:
+            await show_reminder(bot, telegram_id)
+        except (TelegramForbiddenError, TelegramBadRequest) as error:
+            if isinstance(error, TelegramBadRequest) and 'chat not found' not in str(error).lower():
+                raise
+            logger.info('The reminder did not reach the owner of the bag', user_id=user_id, error=error)
+            delivered = False
+        db.add(SubscriptionEvent(user_id=user_id, event_type=BAG_REMINDED))
         await db.commit()
         return delivered
 
@@ -1004,26 +1065,31 @@ async def _tell_gift_on(bot: Bot, subscription_id: int, old_link: str | None) ->
             logger.error('Gift bag: the admins were not told', user_id=user.id, error=error)
 
 
+# kind → whom to send to, what to send, what to report
+_MAILINGS = {
+    'bag': (_payers, send_bag, '🎒 Мешки разосланы'),
+    'gift': (_gone, send_gift, '🎁 Подарки разосланы'),
+    'remind': (_full, send_reminder, '🎅 Напоминания разосланы'),
+}
+
+
 def is_mailing() -> bool:
     return _mailing is not None and not _mailing.done()
 
 
-def start_mailing(bot: Bot, admin_id: int, *, gift: bool = False) -> bool:
+def start_mailing(bot: Bot, admin_id: int, kind: str) -> bool:
     global _mailing
     if is_mailing() or is_over():
         return False
-    _mailing = asyncio.create_task(_mail(bot, admin_id, gift))
+    _mailing = asyncio.create_task(_mail(bot, admin_id, kind))
     return True
 
 
-async def _mail(bot: Bot, admin_id: int, gift: bool) -> None:
-    """The bag to everyone who pays, or the *gift* to those who left.
-
-    Stopped halfway, it goes on from the same place when started again.
-    """
+async def _mail(bot: Bot, admin_id: int, kind: str) -> None:
+    """Stopped halfway, a mailing goes on from the same place when started again."""
+    whom, send, done = _MAILINGS[kind]
     async with AsyncSessionLocal() as db:
-        user_ids = (await db.scalars(_gone() if gift else _payers())).all()
-    send = send_gift if gift else send_bag
+        user_ids = (await db.scalars(whom())).all()
     delivered = failed = 0
     for user_id in user_ids:
         for _attempt in range(3):
@@ -1036,10 +1102,9 @@ async def _mail(bot: Bot, admin_id: int, gift: bool) -> None:
             except TelegramRetryAfter as error:
                 await asyncio.sleep(error.retry_after + 1)
             except Exception as error:
-                logger.error('The gift bag was not sent', user_id=user_id, gift=gift, error=error)
+                logger.error('The gift bag was not sent', user_id=user_id, kind=kind, error=error)
                 failed += 1
                 break
         await asyncio.sleep(0.06)  # Telegram takes about thirty messages a second
-    logger.info('The gift bags are sent', gift=gift, delivered=delivered, failed=failed)
-    what = '🎁 Подарки разосланы' if gift else '🎒 Мешки разосланы'
-    await _tell(bot, admin_id, f'{what}: {delivered}. Не дошло: {failed}.')
+    logger.info('The gift bags are sent', kind=kind, delivered=delivered, failed=failed)
+    await _tell(bot, admin_id, f'{done}: {delivered}. Не дошло: {failed}.')

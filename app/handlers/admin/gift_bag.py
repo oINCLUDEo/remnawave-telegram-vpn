@@ -1,6 +1,7 @@
 """/meshok, admins only: the state of the New Year bag, one bag to one person, and the mailing to everyone who pays.
 
-Also ten days as a gift to those who paid once and left: the same panel, one person or all of them.
+Also ten days as a gift to those who paid once and left, and one reminder to those who have not thrown their bag:
+the same panel.
 """
 
 import html
@@ -22,7 +23,8 @@ from app.utils.formatters import format_devices_count
 _HELP = (
     'Один мешок одному человеку: <code>/meshok 123456789</code> или <code>/meshok @ник</code>.\n'
     'Себе: <code>/meshok я</code>.\n'
-    'Подарок одному ушедшему: <code>/meshok подарок 123456789</code>.'
+    'Подарок одному ушедшему: <code>/meshok подарок 123456789</code>.\n'
+    'Посмотреть напоминание: <code>/meshok напоминание</code>.'
 )
 
 
@@ -50,6 +52,7 @@ async def _panel(message: types.Message, db: AsyncSession) -> tuple[str, types.I
         f'Кинули в чат: {numbers["thrown"]}, это те, у кого карточку хоть раз нажали',
         f'Вытащили дни: {numbers["pulled"]}, из них новых {numbers["pulled_new"]}',
         f'Подключились: {numbers["connected"]}',
+        f'Не раздали за 5 дней: {numbers["full"]}, напомнили: {numbers["reminded"]}',
         '',
         '🎁 <b>10 дней тем, кто платил и ушёл</b>',
         f'Ждут подарка: {numbers["gone"]}',
@@ -71,6 +74,15 @@ async def _panel(message: types.Message, db: AsyncSession) -> tuple[str, types.I
                 [
                     types.InlineKeyboardButton(
                         text=f'Подарить 10 дней ушедшим: {numbers["gone"]}', callback_data='gift_bag_admin:ask_gift'
+                    )
+                ],
+            )
+        if photos and inline_on and numbers['full']:
+            rows.insert(
+                0,
+                [
+                    types.InlineKeyboardButton(
+                        text=f'Напомнить, кто не раздал: {numbers["full"]}', callback_data='gift_bag_admin:ask_remind'
                     )
                 ],
             )
@@ -96,6 +108,10 @@ async def gift_bag_command(message: types.Message, db_user: User, db: AsyncSessi
         await message.answer(text, reply_markup=markup)
         return
 
+    if whom.lower() == 'напоминание':  # the button appears on the fifth day, the words are wanted earlier
+        await gift_bag_service.load_photos(db)
+        await gift_bag_service.show_reminder(message.bot, message.chat.id)
+        return
     gift = whom.lower().startswith('подарок ')
     if gift:
         whom = whom.split(maxsplit=1)[1]
@@ -140,10 +156,15 @@ async def gift_bag_button(callback: types.CallbackQuery, db_user: User, db: Asyn
     if action == 'photos':
         await callback.answer('Загружаю…')
         await gift_bag_service.upload_photos(callback.bot, db, callback.message.chat.id, callback.from_user.id)
-    elif action in ('ask', 'ask_gift'):
+    elif action in ('ask', 'ask_gift', 'ask_remind'):  # the message itself first, as people will see it
         numbers = await gift_bag_service.stats(db)
-        if action == 'ask_gift':  # the message itself first, as people will see it
-            await gift_bag_service.load_photos(db)
+        await gift_bag_service.load_photos(db)
+        if action == 'ask_remind':
+            await gift_bag_service.show_reminder(callback.bot, callback.message.chat.id)
+            question = (
+                f'Отправить это напоминание всем, кто за пять дней не раздал мешок? Людей: <b>{numbers["full"]}</b>.'
+            )
+        elif action == 'ask_gift':
             await gift_bag_service.show_gift(callback.bot, callback.message.chat.id)
             question = f'Отправить этот подарок всем, кто платил и ушёл? Людей: <b>{numbers["gone"]}</b>.'
         else:
@@ -165,10 +186,9 @@ async def gift_bag_button(callback: types.CallbackQuery, db_user: User, db: Asyn
         )
         await callback.answer()
         return
-    elif action in ('send', 'send_gift', 'no'):
-        started = action != 'no' and gift_bag_service.start_mailing(
-            callback.bot, callback.from_user.id, gift=action == 'send_gift'
-        )
+    elif action in ('send', 'send_gift', 'send_remind', 'no'):
+        kind = {'send': 'bag', 'send_gift': 'gift', 'send_remind': 'remind'}.get(action)
+        started = bool(kind) and gift_bag_service.start_mailing(callback.bot, callback.from_user.id, kind)
         try:
             await callback.message.edit_reply_markup(reply_markup=None)
         except TelegramBadRequest:

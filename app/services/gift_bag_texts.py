@@ -54,6 +54,20 @@ def owner_intro(bag: str, mandarin: str) -> str:
     )
 
 
+def owner_reminder(bag: str, mandarin: str) -> str:
+    """Once, to those whose bag nobody has touched. People advise a VPN to one friend rather than to a whole chat."""
+    return _t(
+        f"""🎅 <b>Ваш мешок ещё полный</b>
+
+Отдать можно и~одному другу, не~обязательно в~чат.
+<blockquote>{bag} Другу: <b>от~10 до~30~дней VPN</b>
+{mandarin} Вам: <b>10~дней</b>, когда он подключится
+🎄 Раздать можно до <b>10~января</b></blockquote>
+
+Нажмите кнопку и~выберите, кому~👇"""
+    )
+
+
 # The card goes out from the owner's name, into a chat or to one friend: «у меня», and neither «ты» nor «вы».
 _CARD_FULL = _t(
     """🎅 <b>Подменяю Деда Мороза</b>
